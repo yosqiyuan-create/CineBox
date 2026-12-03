@@ -1,0 +1,66 @@
+#!/bin/zsh
+# CineBox launcher: starts the local server and opens the browser.
+DIR="${0:A:h}"
+RES="$DIR/../Resources"
+DATA="$HOME/Library/Application Support/CineBox"
+LOG="$DATA/logs/app.log"
+PORT=8765
+URL="http://127.0.0.1:$PORT/"
+mkdir -p "$DATA/logs"
+
+# Error dialog with a button that copies a ready-to-paste prompt for Claude.
+show_error() {
+  local jp="$1" en="$2"
+  local tail_log=""
+  [ -f "$LOG" ] && tail_log="$(tail -n 60 "$LOG")"
+  local prompt="CineBox (my Mac web app for organizing movies on external HDDs) failed to start. Please find the cause and fix it. Reply to me in Japanese.
+
+## What happened
+$en
+
+## Environment
+CineBox 2.2.0 / macOS $(sw_vers -productVersion 2>/dev/null) / $(uname -m) / python: ${PY:-not found}
+
+## Last lines of $LOG
+\`\`\`
+$tail_log
+\`\`\`"
+  local ans
+  ans=$(/usr/bin/osascript -e "button returned of (display alert \"CineBox\" message \"$jp
+
+「プロンプトをコピー」を押して、Claudeのチャットに貼り付けてください。\" as critical buttons {\"閉じる\", \"プロンプトをコピー\"} default button \"プロンプトをコピー\")" 2>/dev/null)
+  if [ "$ans" = "プロンプトをコピー" ]; then
+    printf '%s' "$prompt" | LANG=ja_JP.UTF-8 /usr/bin/pbcopy
+  fi
+}
+
+# Already running? Just open the page.
+if /usr/bin/curl -s -m 2 "${URL}api/ping" >/dev/null 2>&1; then
+  /usr/bin/open "$URL"
+  exit 0
+fi
+
+PY=""
+for p in /opt/homebrew/bin/python3.13 /opt/homebrew/bin/python3.12 /opt/homebrew/bin/python3 \
+         /usr/local/bin/python3 /Library/Frameworks/Python.framework/Versions/Current/bin/python3 \
+         /usr/bin/python3; do
+  if [ -x "$p" ] && "$p" -c "import sqlite3, http.server" >/dev/null 2>&1; then PY="$p"; break; fi
+done
+if [ -z "$PY" ]; then
+  show_error "Python 3 が見つかりませんでした。python.org から Python をインストールしてから、もう一度開いてください。" "Python 3 was not found by the launcher."
+  exit 1
+fi
+
+echo "---- start $(date '+%Y-%m-%d %H:%M:%S') python=$PY" >> "$LOG"
+nohup "$PY" "$RES/server.py" --port $PORT --data "$DATA" >> "$LOG" 2>&1 &
+disown
+
+for i in {1..40}; do
+  if /usr/bin/curl -s -m 1 "${URL}api/ping" >/dev/null 2>&1; then
+    /usr/bin/open "$URL"
+    exit 0
+  fi
+  sleep 0.25
+done
+show_error "CineBoxを起動できませんでした。" "The server did not answer on $URL within 10 seconds."
+exit 1
