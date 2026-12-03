@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="CINE BOX">
+<link rel="apple-touch-icon" href="/icon.png">
+<title>CINE BOX</title>
+<style>
+:root{--bg:#f4f1ea;--ink:#1d1b18;--sub:#6b655c;--line:#e2dccf;--head:#1f1a17;--headink:#f6efe2;--accent:#c8492b;--good:#1f7a4d}
+@media (prefers-color-scheme: dark){:root{--bg:#15110f;--ink:#f1ebe0;--sub:#a99f90;--line:#3a322c}}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,"Hiragino Sans",system-ui,sans-serif;font-size:15px}
+header{position:sticky;top:0;z-index:5;background:var(--head);color:var(--headink);padding:calc(env(safe-area-inset-top) + 8px) 14px 8px;display:flex;align-items:center;gap:8px}
+header img{width:28px;height:28px;border-radius:7px}
+header h1{font-size:17px;margin:0;letter-spacing:.06em}
+header .by{font-size:11px;font-style:italic;color:#e9a23b}
+header .ver{font-size:10px;border:1px solid #4a413a;border-radius:10px;padding:1px 6px;color:#cfc6b8;margin-left:auto}
+.bar{padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+.bar input,.bar select{font:inherit;font-size:16px;padding:9px 10px;border:1px solid var(--line);border-radius:10px;background:transparent;color:var(--ink);width:100%}
+.row{display:flex;gap:8px}
+.row>*{flex:1;min-width:0}
+.chips{display:flex;gap:6px;overflow-x:auto;padding-bottom:2px}
+.chip{flex:none;border:1px solid var(--line);border-radius:16px;padding:5px 12px;font-size:13px;background:transparent;color:var(--ink)}
+.chip.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.count{color:var(--sub);font-size:13px;padding:0 12px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:8px 12px 40px}
+@media (min-width:600px){.grid{grid-template-columns:repeat(5,1fr)}}
+.pc{border-radius:8px;overflow:hidden;background:#2a231f;position:relative}
+.pc .im{aspect-ratio:2/3;display:flex;align-items:center;justify-content:center}
+.pc img{width:100%;height:100%;object-fit:cover}
+.pc img.jk{object-position:right center}
+.pc .ph{color:#f6efe2;font-size:12px;font-weight:700;padding:8px;text-align:center;line-height:1.35}
+.pc .cap{position:absolute;left:0;right:0;bottom:0;background:linear-gradient(transparent,rgba(0,0,0,.8));color:#fff;font-size:11px;padding:14px 6px 5px;line-height:1.3}
+.pc .mk{position:absolute;top:4px;left:4px;display:flex;gap:3px}
+.tg{font-size:10px;font-weight:700;padding:1px 5px;border-radius:5px;background:#fff2c6;color:#a06d00}
+.tg.w{background:#e8e8e8;color:#555}.tg.n{background:#dff3e6;color:var(--good)}
+.more{display:block;margin:0 auto 40px;font:inherit;padding:10px 24px;border-radius:10px;border:1px solid var(--line);background:transparent;color:var(--ink)}
+.sheet{position:fixed;inset:0;background:rgba(0,0,0,.5);display:none;z-index:10}
+.sheet.on{display:block}
+.sheet .in{position:absolute;left:0;right:0;bottom:0;max-height:88vh;overflow:auto;background:var(--bg);border-radius:16px 16px 0 0;padding:14px 14px calc(env(safe-area-inset-bottom) + 20px)}
+.sheet .top{display:flex;gap:12px}
+.sheet .pos{width:110px;flex:none;border-radius:8px;overflow:hidden;background:#2a231f;aspect-ratio:2/3}
+.sheet .pos img{width:100%;height:100%;object-fit:cover}
+.sheet h2{font-size:18px;margin:0 0 4px}
+.sheet .meta{color:var(--sub);font-size:13px;line-height:1.5}
+.sheet .ov{font-size:14px;line-height:1.6;margin:10px 0}
+.sheet .f{font-size:13px;border-top:1px solid var(--line);padding:7px 0;line-height:1.4}
+.sheet .f b{color:var(--accent)}
+.sheet .close{float:right;font:inherit;border:none;background:transparent;color:var(--sub);font-size:15px}
+.sheet a.p{color:var(--accent);text-decoration:none}
+.login{max-width:340px;margin:18vh auto 0;padding:20px;text-align:center}
+.login input{font-size:22px;text-align:center;letter-spacing:.3em;padding:12px;border-radius:12px;border:1px solid var(--line);width:100%;background:transparent;color:var(--ink)}
+.login button{margin-top:12px;width:100%;font:inherit;font-size:17px;padding:12px;border-radius:12px;border:none;background:var(--accent);color:#fff;font-weight:700}
+.err{color:#c0392b;margin-top:10px;font-size:14px;white-space:pre-wrap;text-align:left}
+.note{color:var(--sub);font-size:12px;text-align:center;padding:0 12px 10px}
+</style>
+</head>
+<body>
+<header><img src="/icon.png" alt=""><h1>CINE BOX</h1><span class="by">by Urushihara</span><span class="ver" id="ver"></span></header>
+<div id="app"></div>
+<div class="sheet" id="sheet" onclick="if(event.target===this)closeSheet()"><div class="in" id="sheetIn"></div></div>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const gb=n=>n>=1e12?(n/1e12).toFixed(2)+" TB":n>=1e9?(n/1e9).toFixed(2)+" GB":(n/1e6).toFixed(0)+" MB";
+let INFO=null, F={cat:"",hdd:"",watched:"",fav:"",new:"",q:"",person:"",genre:"",decade:""}, page=1, items=[], timer=null;
+async function get(p){const r=await fetch(p,{cache:"no-store",credentials:"same-origin"}); let j={}; try{j=await r.json();}catch(e){}
+  if(r.status===401){showLogin(); throw new Error("login");} if(!r.ok) throw new Error(j.error||("エラー "+r.status)); return j;}
+function showErr(m){const e=document.querySelector(".err")||document.createElement("div"); e.className="err"; e.textContent="エラー:"+m; $("app").prepend(e);}
+function showLogin(msg){
+  $("app").innerHTML=`<div class="login"><p>Mac の CINE BOX で決めたパスコードを入れてください</p>
+    <input id="pc" type="password" inputmode="numeric" autocomplete="current-password"><button onclick="login()">見る</button>
+    <div class="err" id="lerr">${esc(msg||"")}</div></div>`;
+  $("pc").addEventListener("keydown",e=>{if(e.key==="Enter") login();}); $("pc").focus();}
+async function login(){
+  const r=await fetch("/r/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({passcode:$("pc").value}),credentials:"same-origin"});
+  let j={}; try{j=await r.json();}catch(e){}
+  if(!r.ok){$("lerr").textContent=j.error||("エラー "+r.status); return;}
+  start();}
+async function start(){
+  try{INFO=await get("/r/info");}catch(e){if(e.message!=="login") showLogin(e.message); return;}
+  $("ver").textContent="v"+INFO.version;
+  let fac={genres:[],decades:[]}; if(INFO.meta){try{fac=await get("/r/facets");}catch(e){}}
+  $("app").innerHTML=`<div class="bar">
+    <input id="q" type="search" placeholder="作品名・ファイル名で検索">
+    <div class="row"><select id="cat"><option value="">すべての種別</option>${INFO.cats.map(c=>`<option>${c}</option>`).join("")}</select>
+      <select id="hdd"><option value="">すべてのHDD</option>${INFO.hdds.map(h=>`<option value="${h}">HDD ${h}</option>`).join("")}</select></div>
+    ${INFO.meta?`<div class="row"><input id="person" type="search" placeholder="出演者・女優"></div>
+    <div class="row"><select id="genre"><option value="">ジャンル</option>${fac.genres.map(g=>`<option>${esc(g)}</option>`).join("")}</select>
+      <select id="decade"><option value="">年代</option>${fac.decades.map(d=>`<option value="${d}">${d}年代</option>`).join("")}</select></div>`:""}
+    <div class="chips"><button class="chip" data-k="watched" data-v="no">まだ観てない</button><button class="chip" data-k="fav" data-v="1">お気に入り</button>
+      <button class="chip" data-k="new" data-v="1">新着</button><button class="chip" data-k="watched" data-v="yes">観た</button></div>
+  </div><div class="count" id="count"></div><div class="grid" id="grid"></div><button class="more" id="more" style="display:none" onclick="load(page+1)">もっと見る</button>
+  <div class="note">iPhone からは見るだけです。再生・スキャン・照合・確定は Mac の CINE BOX で行います。</div>`;
+  $("q").oninput=()=>{clearTimeout(timer);timer=setTimeout(()=>{F.q=$("q").value;load(1);},350);};
+  ["cat","hdd","genre","decade"].forEach(k=>{const el=$(k); if(el) el.onchange=()=>{F[k]=el.value;load(1);};});
+  if($("person")) $("person").oninput=()=>{clearTimeout(timer);timer=setTimeout(()=>{F.person=$("person").value;load(1);},350);};
+  document.querySelectorAll(".chip").forEach(c=>c.onclick=()=>{const k=c.dataset.k,v=c.dataset.v; const on=F[k]===v;
+    document.querySelectorAll(`.chip[data-k="${k}"]`).forEach(x=>x.classList.remove("on")); F[k]=on?"":v; if(!on) c.classList.add("on"); load(1);});
+  load(1);
+}
+async function load(p){page=p;
+  let j; try{j=await get("/r/works?"+new URLSearchParams(Object.assign({page:p,per:60,sort:"title"},F)));}catch(e){if(e.message!=="login") showErr(e.message); return;}
+  if(p===1) items=[]; const base=items.length; items=items.concat(j.rows);
+  $("count").textContent=`${j.total.toLocaleString()} 作品`;
+  const html=j.rows.map((w,i)=>{const im=w.poster?`<img loading="lazy" class="${w.source==="dmm"?"jk":""}" src="/poster/${encodeURIComponent(w.poster)}">`:`<div class="ph">${esc(w.title)}</div>`;
+    let m=""; if(w.favorite) m+='<span class="tg">★</span>'; if(w.watched) m+='<span class="tg w">観た</span>'; if(w.is_new) m+='<span class="tg n">新着</span>';
+    return `<div class="pc" onclick="openWork(${base+i})"><div class="mk">${m}</div><div class="im">${im}</div><div class="cap">${esc(w.title)}<br>${esc(w.year?String(w.year).slice(0,4):"")} HDD ${esc(w.letters||"")}</div></div>`;}).join("");
+  if(p===1) $("grid").innerHTML=html||'<div class="note" style="grid-column:1/-1;padding:40px">該当する作品はありません</div>'; else $("grid").insertAdjacentHTML("beforeend",html);
+  $("more").style.display=items.length<j.total?"block":"none";
+}
+const dur=s=>{if(!s) return ""; s=Math.round(s); const h=Math.floor(s/3600),m=Math.floor(s%3600/60); return h?`${h}時間${m}分`:`${m}分`;};
+async function openWork(i){const w=items[i]; let d; try{d=await get("/r/work?key="+encodeURIComponent(w.work_key));}catch(e){if(e.message!=="login") showErr(e.message); return;}
+  const t=d.tmdb||{}; const ok=t.status==="ok";
+  const people=(t.actress||"").split("・").filter(Boolean).slice(0,12);
+  $("sheetIn").innerHTML=`<button class="close" onclick="closeSheet()">閉じる</button>
+    <div class="top"><div class="pos">${t.poster?`<img src="/poster/${encodeURIComponent(t.poster)}" style="${t.source==="dmm"?"object-position:right center":""}">`:""}</div>
+    <div><h2>${esc(ok?t.title:w.title)}</h2><div class="meta">${[ok&&t.original_title&&t.original_title!==t.title?esc(t.original_title):"",t.year?esc(t.year):"",esc(t.genres||""),
+      t.rating?"評価 "+Number(t.rating).toFixed(1):"",esc(w.cat||"")].filter(Boolean).join(" ・ ")}<br>${d.watched?"✓ 観た ":""}${d.favorite?"★ お気に入り":""}</div></div></div>
+    ${ok&&t.overview?`<div class="ov">${esc(t.overview)}</div>`:""}
+    ${people.length&&INFO.meta?`<div class="meta">出演:${people.map(p=>`<a class="p" href="#" onclick="byPerson('${esc(p).replace(/'/g,"&#39;")}');return false">${esc(p)}</a>`).join("・")}</div>`:""}
+    ${t.maker?`<div class="meta">メーカー:${esc(t.maker)}</div>`:""}
+    <div style="margin-top:10px">${d.files.map(f=>`<div class="f"><b>${esc(f.letter)}</b> ${esc(f.ep?(/^\d+$/.test(f.ep)?f.ep+"話 ":f.ep+" "):"")}${esc(f.name)}<br>
+      <span style="color:var(--sub)">${f.height?f.height+"p ・ ":""}${dur(f.duration)}${f.duration?" ・ ":""}${gb(f.size)}</span></div>`).join("")}</div>`;
+  $("sheet").classList.add("on");}
+function closeSheet(){$("sheet").classList.remove("on");}
+function byPerson(p){closeSheet(); F.person=p; if($("person")) $("person").value=p; load(1); window.scrollTo(0,0);}
+start();
+</script>
+</body>
+</html>

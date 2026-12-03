@@ -142,6 +142,7 @@ dialog .db{padding:14px 16px;max-height:76vh;overflow:auto}
 .rematch input{flex:1;font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:8px}
 .form{display:grid;grid-template-columns:160px 1fr;gap:12px 14px;align-items:center}
 .form input,.form select{font:inherit;padding:7px 9px;border:1px solid var(--line);border-radius:8px;width:100%}
+.form input[type=checkbox]{width:auto;padding:0;margin:0 6px 0 0;vertical-align:-2px}
 .form .row{display:flex;gap:8px;align-items:center}
 .hint{color:var(--sub);font-size:12px;margin-top:8px;line-height:1.6}
 .tg.ok{background:#dff3e6;color:var(--good)}
@@ -193,6 +194,7 @@ dialog .db{padding:14px 16px;max-height:76vh;overflow:auto}
   <span class="by">by Urushihara</span>
   <span class="ver" id="ver">v—</span>
   <span class="sp"></span>
+  <button class="ghost" id="backupBtn" onclick="openBackup()">バックアップ</button>
   <button class="ghost" onclick="openSettings()">設定</button>
   <button class="ghost" onclick="exportCsv()">Excelで書き出し</button>
   <button class="ghost" id="logBtn" onclick="toggleLog()">動作の記録</button>
@@ -239,6 +241,13 @@ dialog .db{padding:14px 16px;max-height:76vh;overflow:auto}
       <input type="search" id="fQ" placeholder="作品名・ファイル名・フォルダで検索" oninput="debounce()">
       <span class="count" id="count"></span>
     </div>
+    <div class="filters" id="metaRow"><b style="font-size:12px;color:#6b655c">照合情報で絞り込む</b>
+      <input type="search" id="fPerson" list="peopleList" placeholder="出演者・女優" oninput="debounce()" style="min-width:200px">
+      <datalist id="peopleList"></datalist>
+      <select id="fGenre" onchange="reload(1)"><option value="">ジャンル</option></select>
+      <select id="fDecade" onchange="reload(1)"><option value="">年代</option></select>
+      <button class="sm" onclick="clearMeta()">解除</button>
+      <span class="hint" style="margin:0">TMDb・DMMで照合できた作品だけが対象です</span></div>
     <div id="tableView"><div class="wrap"><table class="list">
       <thead><tr>
         <th data-s="hdd" style="width:44px">HDD</th><th data-s="cat">種別</th><th data-s="title">作品名</th>
@@ -271,11 +280,33 @@ dialog .db{padding:14px 16px;max-height:76vh;overflow:auto}
       <datalist id="playerList"></datalist>
       <div class="hint" id="sPlayerHint"></div></div>
     <b>画質を調べる道具</b><div id="sProbe"></div>
+    <b>機能のオン・オフ</b>
+    <div style="line-height:2">
+      <label><input type="checkbox" id="ftBackup"> バックアップ(書き出しと読み込み)</label><br>
+      <label><input type="checkbox" id="ftMeta"> 出演者・ジャンル・年代での絞り込み</label><br>
+      <label><input type="checkbox" id="ftRemote" onchange="$('remoteBox').style.display=this.checked?'':'none'"> iPhone から見る(見る専用)</label>
+      <div id="remoteBox" style="display:none;border:1px solid #e2dccf;border-radius:10px;padding:10px 12px;margin-top:4px;line-height:1.6">
+        <div class="row"><input type="password" id="sPass" placeholder="パスコード(4文字以上)" autocomplete="new-password" style="max-width:260px"><span class="hint" id="sPassHint" style="margin:0"></span></div>
+        <div class="hint" id="sRemote"></div></div>
+      <div class="hint">オフにした機能は画面からも消えます。初めの状態では iPhone からは見られません(このMacだけで使えます)。</div></div>
     <b>データの保存場所</b><div id="sData" style="word-break:break-all;color:#6b655c"></div>
   </div>
   <div style="text-align:right;margin-top:16px"><button class="pri" onclick="saveSettings()">保存する</button></div>
   <div class="hint">APIキーはこのMacの中(データの保存場所の settings.json)にだけ保存され、アプリ本体やリポジトリには入りません。
     TMDb と DMM は無料の範囲で使います。キーが無くても、スキャン・一覧・重複・画質の調査などはすべて使えます。</div>
+</div></dialog>
+<dialog id="bkdlg"><div class="dh">バックアップ<span style="flex:1"></span><button onclick="$('bkdlg').close()">閉じる</button></div><div class="db" style="line-height:1.7">
+  <h4 style="margin:0 0 6px">書き出す</h4>
+  <div>スキャン結果、TMDb・DMM の照合結果、観た・お気に入りの印、手で確定した情報、設定を、1つのファイル(JSON)に書き出します。
+    APIキーと iPhone のパスコードは入りません。ポスター画像も入りません(読み込んだ後に取り直せます)。</div>
+  <div style="margin:8px 0 16px"><button class="pri" onclick="location.href='/api/backup'">バックアップを書き出す</button></div>
+  <h4 style="margin:0 0 6px">読み込む(元に戻す)</h4>
+  <div>書き出したファイルを選ぶと、中身を確かめてから、今のデータをどうするか聞きます。</div>
+  <div style="margin:8px 0"><input type="file" id="bkFile" accept=".json,application/json" onchange="previewRestore()"></div>
+  <div id="bkPrev"></div>
+  <h4 style="margin:16px 0 6px">画像と出演者を取り直す</h4>
+  <div>読み込んだ後や、前の版で照合した作品の、ポスター・ジャケット画像と出演者の名前を取り直します(APIキーが必要です)。</div>
+  <div style="margin:8px 0"><button onclick="runRefetch()">画像と出演者を取り直す</button></div>
 </div></dialog>
 <div id="toast"></div>
 <script>
@@ -336,7 +367,7 @@ async function runTmdb(redo){
   try{await api("/api/tmdb",{redo:!!redo}); startPolling();}catch(e){fail(e);}}
 async function runProbe(scope){try{await api("/api/probe",{scope}); startPolling();}catch(e){fail(e);}}
 async function cancelJob(){await api("/api/cancel",{}); toast("中止しています…");}
-const JOBNAME={scan:"スキャン",tmdb:"TMDb照合",dmm:"DMM照合",probe:"画質の調査"};
+const JOBNAME={scan:"スキャン",tmdb:"TMDb照合",dmm:"DMM照合",probe:"画質の調査",refetch:"画像と出演者の取り直し"};
 async function runDmm(redo){
   if(!SET.has_dmm){toast("先に「設定」でDMMの API ID とアフィリエイトID を入れてください"); openSettings(); return;}
   try{await api("/api/dmm",{redo:!!redo}); startPolling();}catch(e){fail(e);}}
@@ -391,7 +422,19 @@ function pick(L,c,o){o=o||{}; $("fHdd").value=L;$("fCat").value=c;$("fDup").chec
 function params(extra){return new URLSearchParams(Object.assign({hdd:$("fHdd").value,cat:$("fCat").value,dup:$("fDup").checked?"1":"",
   kind:$("fKind").value,watched:$("fWatched").value,tmdb:$("fTmdb").value,fav:$("fFav").checked?"1":"",new:$("fNew").checked?"1":"",
   d3:$("f3d").checked?"1":"",sub:$("fSub").checked?"1":"",q:$("fQ").value,sort:state.sort,dir:state.dir,
-  review:state.mode==="review"?"1":"0"},extra||{}));}
+  review:state.mode==="review"?"1":"0",
+  person:FEAT.feature_meta_filter?$("fPerson").value.trim():"",genre:FEAT.feature_meta_filter?$("fGenre").value:"",decade:FEAT.feature_meta_filter?$("fDecade").value:""},extra||{}));}
+let FEAT={};
+function applyFeatures(){FEAT=SET.features||{};
+  $("backupBtn").style.display=FEAT.feature_backup?"":"none";
+  $("metaRow").style.display=FEAT.feature_meta_filter?"":"none";
+  if(FEAT.feature_meta_filter) loadFacets();}
+async function loadFacets(){try{const f=await api("/api/facets");
+  const g=$("fGenre"), cg=g.value; g.length=1; f.genres.forEach(x=>g.add(new Option(x,x))); g.value=cg;
+  const d=$("fDecade"), cd=d.value; d.length=1; f.decades.forEach(x=>d.add(new Option(x+"年代",x))); d.value=cd;
+  $("peopleList").innerHTML=f.people.map(x=>`<option value="${esc(x)}">`).join("");}catch(e){}}
+function clearMeta(){$("fPerson").value="";$("fGenre").value="";$("fDecade").value="";reload(1);}
+function byPerson(n){if(!FEAT.feature_meta_filter) return; $("dlg").close(); $("fPerson").value=n; setMode("list");}
 function setMode(m){state.mode=m; $("mList").classList.toggle("on",m==="list"); $("mReview").classList.toggle("on",m==="review");
   $("viewSeg").style.display=m==="review"?"none":""; $("reviewView").style.display=m==="review"?"":"none";
   $("tableView").style.display=m==="list"&&state.view==="table"?"":"none"; $("posterView").style.display=m==="list"&&state.view==="poster"?"":"none";
@@ -553,7 +596,8 @@ async function showWork(key, ftitle, kind){
     <h3>${esc(ok?t.title:ftitle)}</h3>
     <div class="meta">${ok?[t.original_title&&t.original_title!==t.title?esc(t.original_title):"",t.year?esc(t.year)+(String(t.year).length===4?"年":""):"",esc(t.genres||""),
       t.rating?"評価 "+Number(t.rating).toFixed(1)+" / 10":"",{tv:"テレビ",movie:"映画",dmm:"DMM",manual:"手入力"}[t.media]||""].filter(Boolean).join(" ・ "):""} ${status}</div>
-    ${t.source==="dmm"&&ok?`<div class="meta">${t.actress?"女優:"+esc(t.actress)+"<br>":""}${t.maker?"メーカー:"+esc(t.maker)+(t.label?" / "+esc(t.label):"")+"<br>":""}${t.original_title?"品番:"+esc(t.original_title):""}</div>`:""}
+    ${t.source!=="dmm"&&ok&&t.actress?`<div class="meta">出演:${t.actress.split("・").map(n=>FEAT.feature_meta_filter?`<a href="#" onclick="byPerson(${esc(JSON.stringify(n))});return false">${esc(n)}</a>`:esc(n)).join("・")}</div>`:""}
+    ${t.source==="dmm"&&ok?`<div class="meta">${t.actress?"女優:"+t.actress.split("・").map(n=>FEAT.feature_meta_filter?`<a href="#" onclick="byPerson(${esc(JSON.stringify(n))});return false">${esc(n)}</a>`:esc(n)).join("・")+"<br>":""}${t.maker?"メーカー:"+esc(t.maker)+(t.label?" / "+esc(t.label):"")+"<br>":""}${t.original_title?"品番:"+esc(t.original_title):""}</div>`:""}
     ${ok&&t.overview?`<div class="ov">${esc(t.overview)}</div>`:""}
     <div class="toggles"><button id="tgW" class="${d.watched?"on":""}" onclick="toggleMark('watched',this)">${d.watched?"✓ 観た":"観た"}</button>
       <button id="tgF" class="${d.favorite?"on":""}" onclick="toggleMark('favorite',this)">${d.favorite?"★ お気に入り":"☆ お気に入り"}</button></div>
@@ -580,8 +624,28 @@ async function rematch(){const title=$("rmq").value.trim(); if(!title) return;
     toast(r.status==="ok"?"照合できました":"その名前では見つかりませんでした"); showWork(window._wk.key,window._wk.ftitle,window._wk.kind); reload(); loadSummary();}
   catch(e){fail(e);}}
 
+/* ---------- backup ---------- */
+let BK=null;
+function openBackup(){BK=null; $("bkFile").value=""; $("bkPrev").innerHTML=""; $("bkdlg").showModal();}
+async function previewRestore(){const f=$("bkFile").files[0]; if(!f) return;
+  try{BK=JSON.parse(await f.text());}catch(e){$("bkPrev").innerHTML='<div class="hint" style="color:#a3321a">JSON ファイルとして読めませんでした</div>'; return;}
+  try{const r=await api("/api/restore/preview",{data:BK}); const b=r.backup,c=r.current;
+    const row=(n,k)=>`<tr><td>${n}</td><td style="text-align:right">${(c[k]||0).toLocaleString()}</td><td style="text-align:right"><b>${(b[k]||0).toLocaleString()}</b></td></tr>`;
+    $("bkPrev").innerHTML=`<table class="cmp" style="max-width:520px"><tr><th></th><th style="text-align:right">今のデータ</th><th style="text-align:right">ファイルの中身</th></tr>
+      ${row("HDD","hdds")}${row("ファイル","files")}${row("照合済み","matched")}${row("手で確定","confirmed")}${row("観た・お気に入りの印","marks")}</table>
+      <div class="hint">ファイルの書き出し日時:${esc(b.exported_at)}(v${esc(b.version)})</div>
+      <div style="margin-top:10px;padding:10px 12px;border:1px solid #f0b7aa;background:#fdecea;border-radius:10px">
+        <b>今のデータをどうしますか?</b><br>「置き換える」を選ぶと、今のデータはファイルの中身に置き換わります(念のため、今のデータは自動で別に保存してから置き換えます)。
+        <div style="margin-top:8px"><button class="pri" onclick="doRestore()">置き換える</button> <button onclick="$('bkPrev').innerHTML='';$('bkFile').value='';BK=null">やめる</button></div></div>`;
+  }catch(e){$("bkPrev").innerHTML=`<div class="hint" style="color:#a3321a">${esc(e.message)}</div>`;}}
+async function doRestore(){if(!BK) return; if(!confirm("本当に今のデータを置き換えますか?")) return;
+  try{const r=await api("/api/restore",{data:BK,confirm:"replace"}); BK=null;
+    $("bkPrev").innerHTML=`<div class="hint">復元しました。置き換える前のデータは次の場所に保存しました:<br>${esc(r.safety)}<br>続けて「画像と出演者を取り直す」を押すと、ポスターなどを取り直します。</div>`;
+    await loadSettings(); refreshAll(); toast("バックアップから復元しました");}catch(e){fail(e);}}
+async function runRefetch(){try{await api("/api/refetch",{}); $("bkdlg").close(); startPolling();}catch(e){fail(e);}}
+
 /* ---------- settings ---------- */
-async function loadSettings(){SET=await api("/api/settings"); $("ver").textContent="v"+SET.version;}
+async function loadSettings(){SET=await api("/api/settings"); $("ver").textContent="v"+SET.version; applyFeatures();}
 async function openSettings(){
   await loadSettings();
   $("sKey").value=""; $("sKeyHint").textContent=SET.has_key?`保存済みのキー(${SET.key_hint})を使っています。変えるときだけ入れてください。`:"まだ入っていません。TMDb(themoviedb.org)の「設定 → API」で無料で取れます。";
@@ -594,13 +658,23 @@ async function openSettings(){
   $("sProbe").innerHTML=SET.ffprobe?`ffprobe を使います(${esc(SET.ffprobe)})`:
     `ffprobe が見つかりません。Macの情報(Spotlight)で調べますが、HDDによっては「不明」が多くなります。<br><small>くわしく調べるには、ターミナルで <code>brew install ffmpeg</code> を実行してください(Homebrew が必要です)。</small>`;
   $("sData").textContent=SET.data_dir;
+  const F=SET.features||{}; $("ftBackup").checked=!!F.feature_backup; $("ftMeta").checked=!!F.feature_meta_filter; $("ftRemote").checked=!!F.feature_remote;
+  $("remoteBox").style.display=F.feature_remote?"":"none"; $("sPass").value="";
+  $("sPassHint").textContent=SET.has_passcode?"パスコードは決まっています(変えるときだけ入れてください)":"パスコードを決めてください";
+  $("sRemote").innerHTML=SET.remote_running?
+    `iPhone の Safari で次のどれかを開いてください(同じ Wi-Fi、または Tailscale でつながっている時):<br>${SET.remote_urls.map(u=>`<b>${esc(u.url)}</b>(${esc(u.kind)})`).join("<br>")||"(このMacのアドレスが見つかりません)"}
+     <br>Macで「受信接続を許可しますか」と出たら「許可」を押してください。iPhone からは一覧・検索・絞り込み・ポスターだけが見られます。`
+    :"オンにしてパスコードを決め、「保存する」を押すと、iPhone で開くアドレスがここに出ます。";
   $("setdlg").showModal();
 }
 async function testKey(){try{await api("/api/settings/test",{tmdb_key:$("sKey").value.trim()}); toast("TMDbにつながりました");}catch(e){fail(e);}}
 async function testDmm(){try{await api("/api/settings/testdmm",{dmm_api_id:$("sDmmId").value.trim(),dmm_affiliate_id:$("sDmmAff").value.trim()}); toast("DMMにつながりました");}catch(e){fail(e);}}
 async function saveSettings(){const b={player:$("sPlayer").value.trim()}; const k=$("sKey").value.trim(); if(k) b.tmdb_key=k;
   if($("sDmmId").value.trim()) b.dmm_api_id=$("sDmmId").value.trim(); if($("sDmmAff").value.trim()) b.dmm_affiliate_id=$("sDmmAff").value.trim();
-  try{await api("/api/settings",b); await loadSettings(); $("setdlg").close(); toast("設定を保存しました"); loadSummary();}catch(e){fail(e);}}
+  b.feature_backup=$("ftBackup").checked; b.feature_meta_filter=$("ftMeta").checked; b.feature_remote=$("ftRemote").checked;
+  if($("sPass").value.trim()) b.remote_passcode=$("sPass").value.trim();
+  try{await api("/api/settings",b); await loadSettings(); toast("設定を保存しました"); loadSummary(); reload(1);
+    if(b.feature_remote){openSettings();} else $("setdlg").close();}catch(e){fail(e);}}
 
 function exportCsv(){location.href="/api/export.csv?"+params(); toast("今の絞り込みのまま、Excelで開けるファイル(CSV)を書き出します");}
 async function quitApp(){if(!confirm("CineBoxを終了しますか?"))return; clearInterval(LOG.timer); await api("/api/quit",{}).catch(()=>{});

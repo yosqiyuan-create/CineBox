@@ -6,6 +6,9 @@ Data, settings (TMDb key) and posters are kept on this Mac only:
 ~/Library/Application Support/CineBox/
 """
 import argparse
+import hashlib
+import secrets
+import socket
 import csv
 import datetime
 import difflib
@@ -34,7 +37,7 @@ sys.path.insert(0, HERE)
 from classifier import (CATS, VIDEO_EXTS, SUB_EXTS, classify_all, norm_key,  # noqa: E402
                         sub_info, tmdb_query)
 
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 VOLUMES_ROOT = os.environ.get("CINEBOX_VOLUMES", "/Volumes")
 TMDB_API = os.environ.get("CINEBOX_TMDB_API", "https://api.themoviedb.org/3")
 TMDB_IMG = os.environ.get("CINEBOX_TMDB_IMG", "https://image.tmdb.org/t/p/w342")
@@ -125,6 +128,15 @@ def load_settings():
             return json.load(fh)
     except (OSError, ValueError):
         return {}
+
+
+FEATURE_DEFAULTS = {"feature_backup": True, "feature_meta_filter": True, "feature_remote": False}
+SECRET_KEYS = ("tmdb_key", "dmm_api_id", "dmm_affiliate_id", "remote_pass_hash", "remote_pass_salt")
+
+
+def feature(name):
+    v = load_settings().get(name)
+    return FEATURE_DEFAULTS.get(name, False) if v is None else bool(v)
 
 
 def save_settings(d):
@@ -277,7 +289,7 @@ def file_path(hdd_id, rel):
 def start_job(job, target, *args):
     if STATE["running"]:
         raise UserError("ほかの作業(%s)が動いています。終わってからもう一度押してください" %
-                        {"scan": "スキャン", "tmdb": "TMDb照合", "dmm": "DMM照合", "probe": "画質の調査"}.get(STATE["job"], STATE["job"]))
+                        {"scan": "スキャン", "tmdb": "TMDb照合", "dmm": "DMM照合", "probe": "画質の調査", "refetch": "画像と出演者の取り直し"}.get(STATE["job"], STATE["job"]))
     STATE.update(running=True, job=job, scanning=(job == "scan"), letter="", phase="準備中", found=0,
                  done=0, total=0, cancel=False, message="", error="")
 
@@ -289,7 +301,7 @@ def start_job(job, target, *args):
             log(str(e), level="warn")
         except Exception as e:
             STATE["error"] = str(e)
-            record_error({"scan": "スキャン", "tmdb": "TMDb照合", "dmm": "DMM照合", "probe": "画質の調査"}.get(job, job), e)
+            record_error({"scan": "スキャン", "tmdb": "TMDb照合", "dmm": "DMM照合", "probe": "画質の調査", "refetch": "画像と出演者の取り直し"}.get(job, job), e)
         finally:
             STATE.update(running=False, scanning=False, phase="", cancel=False)
     threading.Thread(target=run, name=job, daemon=True).start()
@@ -514,7 +526,7 @@ def tmdb_match_one(work_key, title, kind, key):
     if not picked:
         return {"work_key": work_key, "query": query, "status": "none"}
     media = picked["media_type"]
-    det = tmdb_call("/%s/%d" % (media, picked["id"]), {"language": "ja-JP"}, key)
+    det = tmdb_call("/%s/%d" % (media, picked["id"]), {"language": "ja-JP", "append_to_response": "credits"}, key)
     return tmdb_record(work_key, query, media, picked["id"], det)
 
 
@@ -539,7 +551,8 @@ def tmdb_record(work_key, query, media, tid, det):
             "original_title": det.get("original_title") or det.get("original_name") or "",
             "year": date[:4], "genres": "・".join(g.get("name", "") for g in det.get("genres", [])),
             "overview": det.get("overview") or "", "rating": det.get("vote_average") or 0,
-            "poster": poster, "cat": tmdb_category(media, det)}
+            "poster": poster, "cat": tmdb_category(media, det),
+            "actress": "・".join(c.get("name", "") for c in ((det.get("credits") or {}).get("cast") or [])[:12] if c.get("name"))}
 
 
 TMDB_FIELDS = ["work_key", "query", "status", "media", "tmdb_id", "title", "original_title", "year", "genres",
@@ -789,7 +802,7 @@ def confirm_candidate(work_key, source, cid, media):
         row = dmm_record(work_key, cid, it)
     else:
         key = (load_settings().get("tmdb_key") or "").strip()
-        det = tmdb_call("/%s/%d" % (media, int(cid)), {"language": "ja-JP"}, key)
+        det = tmdb_call("/%s/%d" % (media, int(cid)), {"language": "ja-JP", "append_to_response": "credits"}, key)
         row = tmdb_record(work_key, det.get("title") or det.get("name") or "", media, int(cid), det)
     row["confirmed"] = 1
     save_tmdb(row, force=True)
@@ -975,6 +988,20 @@ def build_where(q):
         where.append("t.confirmed=1")
     elif q.get("tmdb") == "never":
         where.append("t.status IS NULL")
+    if feature("feature_meta_filter"):
+        if q.get("person"):
+            where.append("t.status='ok' AND t.actress LIKE ?")
+            args.append("%" + q["person"].strip() + "%")
+        if q.get("genre"):
+            where.append("t.status='ok' AND ('・' || t.genres || '・') LIKE ?")
+            args.append("%・" + q["genre"].strip() + "・%")
+        if q.get("decade"):
+            d = int(q["decade"])
+            where.append("t.status='ok' AND CAST(substr(t.year,1,4) AS INTEGER) BETWEEN ? AND ?")
+            args += [d, d + 9]
+        if q.get("year"):
+            where.append("t.status='ok' AND substr(t.year,1,4)=?")
+            args.append(str(q["year"]).strip()[:4])
     if q.get("work"):
         where.append("f.work_key=?")
         args.append(q["work"])
@@ -1066,6 +1093,296 @@ def summary():
     return {"hdds": out, "waste": waste[0], "waste_groups": waste[1], "tmdb": by_src.get("tmdb", {}),
             "dmm": by_src.get("dmm", {}), "probed": pr, "review_files": rv[0], "review_works": rv[1],
             "confirmed": conf}
+
+
+def facets():
+    """Genres / decades / people found in matched works (for the filter menus)."""
+    with DB_LOCK:
+        con = db()
+        rows = con.execute("SELECT genres, year, actress FROM tmdb WHERE status='ok'").fetchall()
+        con.close()
+    genres, decades, people = {}, {}, {}
+    for r in rows:
+        for g in (r["genres"] or "").split("・"):
+            if g:
+                genres[g] = genres.get(g, 0) + 1
+        y = (r["year"] or "")[:4]
+        if y.isdigit():
+            d = int(y) // 10 * 10
+            decades[d] = decades.get(d, 0) + 1
+        for a in (r["actress"] or "").split("・"):
+            if a:
+                people[a] = people.get(a, 0) + 1
+    return {"genres": sorted(genres, key=lambda g: -genres[g]),
+            "decades": sorted(decades, reverse=True),
+            "people": sorted(people, key=lambda a: -people[a])[:300]}
+
+
+# ---------------------------------------------------------------- backup / restore
+BACKUP_TABLES = ("hdds", "files", "overrides", "tmdb", "probe", "marks")
+
+
+def make_backup():
+    with DB_LOCK:
+        con = db()
+        data = {t: [dict(r) for r in con.execute("SELECT * FROM %s" % t)] for t in BACKUP_TABLES}
+        con.close()
+    st = {k: v for k, v in load_settings().items() if k not in SECRET_KEYS}
+    return {"app": "CineBox", "kind": "backup", "version": VERSION,
+            "exported_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "note": "API keys and the iPhone passcode are not included. Poster images are re-downloaded after restore.",
+            "settings": st, "tables": data}
+
+
+def backup_counts(b):
+    t = b.get("tables") or {}
+    return {"hdds": len(t.get("hdds", [])), "files": len(t.get("files", [])), "matched": len(t.get("tmdb", [])),
+            "marks": len(t.get("marks", [])),
+            "confirmed": sum(1 for r in t.get("tmdb", []) if r.get("confirmed")),
+            "exported_at": b.get("exported_at", ""), "version": b.get("version", "")}
+
+
+def restore_backup(b):
+    if not isinstance(b, dict) or b.get("app") != "CineBox" or "tables" not in b:
+        raise UserError("CineBox のバックアップファイルではありません")
+    # keep a copy of the current database first
+    bdir = os.path.join(DATA_DIR, "backups")
+    os.makedirs(bdir, exist_ok=True)
+    safety = os.path.join(bdir, "before_restore_%s.db" % datetime.datetime.now().strftime("%Y%m%d_%H%M%S"))
+    with DB_LOCK:
+        con = db()
+        try:
+            dst = sqlite3.connect(safety)
+            con.backup(dst)
+            dst.close()
+            con.execute("BEGIN")
+            for t in BACKUP_TABLES:
+                cols = [r[1] for r in con.execute("PRAGMA table_info(%s)" % t)]
+                con.execute("DELETE FROM %s" % t)
+                for row in b["tables"].get(t, []):
+                    use = [c for c in cols if c in row]
+                    if use:
+                        con.execute("INSERT OR REPLACE INTO %s(%s) VALUES(%s)" % (t, ",".join(use), ",".join("?" * len(use))),
+                                    tuple(row[c] for c in use))
+            con.commit()
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+    st = load_settings()
+    for k, v in (b.get("settings") or {}).items():
+        if k not in SECRET_KEYS:
+            st[k] = v
+    save_settings(st)
+    log("バックアップから復元しました(%s 書き出し分)。復元前のデータは %s に保存しました" % (b.get("exported_at"), safety))
+    apply_remote_setting()
+    return safety
+
+
+def do_refetch():
+    """After a restore (or for older data): re-download missing posters/jackets and fill in cast names."""
+    key = (load_settings().get("tmdb_key") or "").strip()
+    api_id, aff_id = dmm_keys()
+    os.makedirs(os.path.join(DATA_DIR, "posters"), exist_ok=True)
+    with DB_LOCK:
+        con = db()
+        rows = [dict(r) for r in con.execute("SELECT * FROM tmdb WHERE status='ok' AND source IN ('tmdb','dmm')")]
+        con.close()
+    todo = [r for r in rows if (r["poster"] and not os.path.exists(os.path.join(DATA_DIR, "posters", r["poster"])))
+            or (r["source"] == "tmdb" and not r.get("actress")) or (r["source"] == "dmm" and not r["poster"])]
+    STATE["total"] = len(todo)
+    ok = skip = 0
+    for r in todo:
+        if STATE["cancel"]:
+            break
+        STATE["phase"] = "取り直し中:" + (r["title"] or "")[:40]
+        try:
+            if r["source"] == "tmdb" and key and r.get("tmdb_id"):
+                det = tmdb_call("/%s/%d" % (r["media"], int(r["tmdb_id"])), {"language": "ja-JP", "append_to_response": "credits"}, key)
+                new = tmdb_record(r["work_key"], r["query"], r["media"], int(r["tmdb_id"]), det)
+            elif r["source"] == "dmm" and api_id and aff_id and r.get("original_title"):
+                items = dmm_call({"service": "digital", "floor": "videoa", "hits": 5, "cid": r["original_title"]}, api_id, aff_id)
+                it = next((x for x in items if x.get("content_id") == r["original_title"]), None)
+                new = dmm_record(r["work_key"], r["query"], it) if it else None
+            else:
+                new = None
+            if new:
+                keep = {k: r[k] for k in ("confirmed", "cat", "title", "year") if r.get(k) not in (None, "")} if r.get("confirmed") else {}
+                new.update(keep)
+                new["confirmed"] = r.get("confirmed") or 0
+                save_tmdb(new, force=True)
+                ok += 1
+            else:
+                skip += 1
+        except Exception as e:
+            skip += 1
+            log("取り直しできませんでした %s: %s" % (r["title"], e), level="warn")
+        STATE["done"] += 1
+    STATE["message"] = "画像と出演者の取り直し:%d件 / 取り直せなかった %d件%s" % (
+        ok, skip, "(APIキーが無い物は飛ばしました)" if (not key or not (api_id and aff_id)) and skip else "")
+    log(STATE["message"])
+
+
+# ---------------------------------------------------------------- iPhone (read-only catalog over LAN / Tailscale)
+REMOTE = {"server": None, "port": 8766, "tokens": {}, "fails": []}
+REMOTE_KEYS = ("hdd", "cat", "kind", "watched", "fav", "new", "d3", "sub", "q", "person", "genre", "decade", "year",
+               "sort", "dir", "page", "per", "dup")
+
+
+def hash_pass(pw, salt):
+    return hashlib.pbkdf2_hmac("sha256", pw.encode("utf-8"), bytes.fromhex(salt), 120000).hex()
+
+
+def local_addresses():
+    addrs = []
+    try:
+        out = subprocess.run(["/sbin/ifconfig"], capture_output=True, timeout=5).stdout.decode("utf-8", "replace")
+        addrs = re.findall(r"inet (\d+\.\d+\.\d+\.\d+)", out)
+    except Exception:
+        pass
+    try:
+        s2 = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s2.connect(("192.0.2.1", 9))          # no packet is sent; just picks the main interface
+        addrs.append(s2.getsockname()[0])
+        s2.close()
+    except Exception:
+        pass
+    out = []
+    for a in addrs:
+        if a.startswith("127.") or a in [x["ip"] for x in out]:
+            continue
+        p = [int(x) for x in a.split(".")]
+        kind = "Tailscale" if p[0] == 100 and 64 <= p[1] <= 127 else "自宅のネットワーク"
+        out.append({"ip": a, "kind": kind, "url": "http://%s:%d/" % (a, REMOTE["port"])})
+    return out
+
+
+def apply_remote_setting():
+    """Start or stop the iPhone server to match the settings."""
+    st = load_settings()
+    want = feature("feature_remote") and bool(st.get("remote_pass_hash"))
+    if want and not REMOTE["server"]:
+        try:
+            srv = ThreadingHTTPServer(("0.0.0.0", REMOTE["port"]), RemoteHandler)
+        except OSError as e:
+            raise UserError("iPhone用の受け口(ポート %d)を開けませんでした:%s" % (REMOTE["port"], e))
+        REMOTE["server"] = srv
+        threading.Thread(target=srv.serve_forever, name="remote", daemon=True).start()
+        log("iPhoneから見る:オン(ポート %d、パスコード必須、見る専用)" % REMOTE["port"])
+    elif not want and REMOTE["server"]:
+        srv = REMOTE["server"]
+        REMOTE["server"] = None
+        REMOTE["tokens"].clear()
+        threading.Thread(target=srv.shutdown, daemon=True).start()
+        srv.server_close()
+        log("iPhoneから見る:オフ")
+
+
+class RemoteHandler(BaseHTTPRequestHandler):
+    """Read-only catalog for iPhone. Nothing here can play, scan, match or edit."""
+
+    def log_message(self, fmt, *a):
+        pass
+
+    def send_json(self, obj, code=200, cookie=None):
+        data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def authed(self):
+        c = self.headers.get("Cookie") or ""
+        m = re.search(r"cbt=([A-Za-z0-9_\-]+)", c)
+        exp = REMOTE["tokens"].get(m.group(1)) if m else None
+        return bool(exp and exp > time.time())
+
+    def do_GET(self):
+        try:
+            if not feature("feature_remote"):
+                return self.send_json({"error": "off"}, 404)
+            u = urllib.parse.urlparse(self.path)
+            q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items() if k in REMOTE_KEYS}
+            if u.path in ("/", "/index.html"):
+                with open(os.path.join(HERE, "remote.html"), "rb") as fh:
+                    data = fh.read()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            if u.path == "/icon.png":
+                with open(os.path.join(HERE, "icon.png"), "rb") as fh:
+                    data = fh.read()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            if not self.authed():
+                return self.send_json({"error": "login"}, 401)
+            if u.path == "/r/info":
+                self.send_json({"version": VERSION, "cats": CATS, "meta": feature("feature_meta_filter"),
+                                "hdds": [r["letter"] for r in registered()]})
+            elif u.path == "/r/works":
+                q["review"] = "0"
+                self.send_json(query_works(q))
+            elif u.path == "/r/work":
+                d = work_detail(urllib.parse.parse_qs(u.query).get("key", [""])[0])
+                d["files"] = [{k: f.get(k) for k in ("letter", "name", "ep", "season", "height", "width", "duration",
+                                                     "size", "flag_3d", "has_sub")} for f in d["files"]]
+                self.send_json(d)
+            elif u.path == "/r/facets":
+                self.send_json(facets() if feature("feature_meta_filter") else {"genres": [], "decades": [], "people": []})
+            elif u.path.startswith("/poster/"):
+                name = os.path.basename(urllib.parse.unquote(u.path[8:]))
+                fp = os.path.join(DATA_DIR, "posters", name)
+                if re.fullmatch(r"((movie|tv)_\d+|dmm_[a-z0-9]+)\.jpg", name) and os.path.exists(fp):
+                    with open(fp, "rb") as fh:
+                        data = fh.read()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/jpeg")
+                    self.send_header("Cache-Control", "private, max-age=86400")
+                    self.end_headers()
+                    self.wfile.write(data)
+                else:
+                    self.send_json({"error": "no poster"}, 404)
+            else:
+                self.send_json({"error": "not found"}, 404)
+        except Exception as e:
+            record_error("iPhone画面 " + self.path, e)
+            self.send_json({"error": str(e)}, 500)
+
+    def do_POST(self):
+        try:
+            if not feature("feature_remote") or urllib.parse.urlparse(self.path).path != "/r/login":
+                return self.send_json({"error": "not found"}, 404)   # iPhone side is read-only
+            now = time.time()
+            REMOTE["fails"] = [t for t in REMOTE["fails"] if now - t < 60]
+            if len(REMOTE["fails"]) >= 5:
+                return self.send_json({"error": "パスコードを続けてまちがえました。1分待ってからもう一度入れてください"}, 429)
+            n = int(self.headers.get("Content-Length") or 0)
+            b = json.loads(self.rfile.read(n).decode("utf-8")) if n else {}
+            st = load_settings()
+            salt, h = st.get("remote_pass_salt"), st.get("remote_pass_hash")
+            if not (salt and h) or not secrets.compare_digest(hash_pass(str(b.get("passcode", "")), salt), h):
+                REMOTE["fails"].append(now)
+                log("iPhone:パスコードちがい(%s)" % self.client_address[0], level="warn")
+                return self.send_json({"error": "パスコードがちがいます"}, 403)
+            tok = secrets.token_urlsafe(24)
+            REMOTE["tokens"][tok] = now + 30 * 86400
+            log("iPhone:ログイン(%s)" % self.client_address[0])
+            self.send_json({"ok": True}, cookie="cbt=%s; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict" % tok)
+        except Exception as e:
+            record_error("iPhone画面 " + self.path, e)
+            self.send_json({"error": str(e)}, 500)
 
 
 def dup_group(key):
@@ -1196,6 +1513,20 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(query_works(q))
             elif p == "/api/work":
                 self.send_json(work_detail(q.get("key", "")))
+            elif p == "/api/facets":
+                self.send_json(facets() if feature("feature_meta_filter") else {"genres": [], "decades": [], "people": []})
+            elif p == "/api/backup":
+                if not feature("feature_backup"):
+                    raise UserError("バックアップの機能はオフになっています(設定で切り替えられます)")
+                data = json.dumps(make_backup(), ensure_ascii=False, indent=1).encode("utf-8")
+                fname = "CineBox_backup_%s.json" % datetime.datetime.now().strftime("%Y%m%d_%H%M")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + urllib.parse.quote(fname))
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                log("バックアップを書き出しました(%s)" % fname)
             elif p == "/api/group":
                 self.send_json(dup_group(q.get("key", "")))
             elif p == "/api/settings":
@@ -1203,7 +1534,11 @@ class Handler(BaseHTTPRequestHandler):
                 k = s.get("tmdb_key") or ""
                 likely, all_apps = installed_players()
                 d_id, d_aff = s.get("dmm_api_id") or "", s.get("dmm_affiliate_id") or ""
-                self.send_json({"has_key": bool(k), "key_hint": ("…" + k[-4:]) if k else "",
+                feats = {n: feature(n) for n in FEATURE_DEFAULTS}
+                self.send_json({"features": feats, "has_passcode": bool(s.get("remote_pass_hash")),
+                                "remote_running": bool(REMOTE["server"]), "remote_port": REMOTE["port"],
+                                "remote_urls": local_addresses() if feats["feature_remote"] else [],
+                                "has_key": bool(k), "key_hint": ("…" + k[-4:]) if k else "",
                                 "has_dmm": bool(d_id and d_aff), "dmm_hint": ("…" + d_id[-4:]) if d_id else "",
                                 "dmm_affiliate_id": d_aff,
                                 "player": s.get("player", ""), "players": likely, "apps": all_apps,
@@ -1219,6 +1554,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(data)
             else:
                 self.send_json({"error": "not found"}, 404)
+        except UserError as e:
+            self.send_json({"error": str(e)}, 400)
         except Exception as e:
             record_error("画面の読み込み " + self.path, e)
             self.send_json({"error": str(e)}, 500)
@@ -1295,6 +1632,25 @@ class Handler(BaseHTTPRequestHandler):
                     con.commit()
                     con.close()
                 self.send_json({"ok": True})
+            elif p == "/api/restore/preview":
+                if not feature("feature_backup"):
+                    raise UserError("バックアップの機能はオフになっています")
+                bk = b.get("data")
+                if not isinstance(bk, dict) or bk.get("app") != "CineBox" or "tables" not in bk:
+                    raise UserError("CineBox のバックアップファイルではありません")
+                self.send_json({"backup": backup_counts(bk), "current": backup_counts(make_backup())})
+            elif p == "/api/restore":
+                if not feature("feature_backup"):
+                    raise UserError("バックアップの機能はオフになっています")
+                if STATE["running"]:
+                    raise UserError("ほかの作業が動いています。終わってから復元してください")
+                if b.get("confirm") != "replace":
+                    raise UserError("復元するには「置き換える」を選んでください")
+                safety = restore_backup(b.get("data"))
+                self.send_json({"ok": True, "safety": safety})
+            elif p == "/api/refetch":
+                start_job("refetch", do_refetch)
+                self.send_json({"ok": True})
             elif p == "/api/probe":
                 start_job("probe", do_probe, b.get("scope") or "all")
                 self.send_json({"ok": True})
@@ -1366,7 +1722,20 @@ class Handler(BaseHTTPRequestHandler):
                 for k2 in ("dmm_api_id", "dmm_affiliate_id"):
                     if b.get(k2):
                         s[k2] = b[k2].strip()
+                for f in FEATURE_DEFAULTS:
+                    if f in b:
+                        s[f] = bool(b[f])
+                if b.get("remote_passcode"):
+                    pc = str(b["remote_passcode"]).strip()
+                    if len(pc) < 4:
+                        raise UserError("パスコードは4文字以上にしてください")
+                    s["remote_pass_salt"] = secrets.token_hex(16)
+                    s["remote_pass_hash"] = hash_pass(pc, s["remote_pass_salt"])
+                    REMOTE["tokens"].clear()           # new passcode: everyone logs in again
+                if s.get("feature_remote") and not s.get("remote_pass_hash"):
+                    raise UserError("「iPhoneから見る」をオンにするには、パスコードを決めてください")
                 save_settings(s)
+                apply_remote_setting()
                 self.send_json({"ok": True})
             elif p == "/api/settings/testdmm":
                 a_id = (b.get("dmm_api_id") or dmm_keys()[0]).strip()
@@ -1417,7 +1786,12 @@ def main():
     os.makedirs(os.path.join(a.data, "posters"), exist_ok=True)
     DB_PATH = os.path.join(a.data, "cinebox.db")
     init_db()
-    SERVER = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
+    SERVER = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)    # the Mac screen: this Mac only
+    REMOTE["port"] = a.port + 1
+    try:
+        apply_remote_setting()
+    except Exception as e:
+        record_error("iPhoneから見る", e)
     log("CineBox %s started on http://127.0.0.1:%d  data=%s" % (VERSION, a.port, a.data))
     SERVER.serve_forever()
     log("CineBox stopped")

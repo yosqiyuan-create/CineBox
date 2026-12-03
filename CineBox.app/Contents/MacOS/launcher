@@ -19,7 +19,7 @@ show_error() {
 $en
 
 ## Environment
-CineBox 2.2.0 / macOS $(sw_vers -productVersion 2>/dev/null) / $(uname -m) / python: ${PY:-not found}
+CineBox 2.3.0 / macOS $(sw_vers -productVersion 2>/dev/null) / $(uname -m) / python: ${PY:-not found}
 
 ## Last lines of $LOG
 \`\`\`
