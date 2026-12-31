@@ -1,0 +1,111 @@
+#!/bin/bash
+# CineBox 起動ランチャー（v0.5）
+# ・bash(/bin/bash)で動かす（macOSに必ず入っている）
+# ・Pythonは「tkinterが使える物」を優先して探す
+# ・正常終了時：何もしない / 異常終了時：デスクトップにエラーログを作成しアラートを出す
+# ・保存データ（~/Library/Application Support/CineBox/）には一切触れない
+
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+
+SELF="$0"
+case "$SELF" in /*) ;; *) SELF="$PWD/$SELF" ;; esac
+DIR="$(cd "$(dirname "$SELF")/.." 2>/dev/null && pwd)"
+RESOURCES="$DIR/Resources"
+APP="$RESOURCES/app.py"
+LOG_FILE="$HOME/Desktop/CineBox_エラーログ.txt"
+
+log_and_alert() {
+    local message="$1"
+    {
+        echo "=== ERROR REPORT ==="
+        echo "【アプリ概要】 CineBox HDDメディアライブラリ v0.5 by Urushihara"
+        echo "【発生日時】   $(date '+%Y-%m-%d %H:%M:%S')"
+        echo "【環境】       macOS $(sw_vers -productVersion 2>/dev/null) / $(uname -m)"
+        echo "【アプリの場所】 $DIR"
+        echo "【使用Python】 ${PYTHON3:-なし}"
+        echo ""
+        echo "【エラーメッセージ】"
+        echo "$message"
+        echo "=== END OF REPORT ==="
+        echo ""
+    } >> "$LOG_FILE" 2>/dev/null
+
+    local btn
+    btn=$(/usr/bin/osascript \
+        -e "display alert \"CineBox が起動できませんでした\" message \"エラーの詳細はデスクトップに保存しました：\nCineBox_エラーログ.txt\" buttons {\"ログを開く\", \"閉じる\"} default button 1" \
+        -e "button returned of result" 2>/dev/null)
+
+    if [ "$btn" = "ログを開く" ]; then
+        /usr/bin/open -R "$LOG_FILE"
+    fi
+}
+
+# --- python3 を探す ---
+# 1) 候補のうち「tkinterが使える」最初の物を選ぶ（Homebrew版を優先）
+# 2) どれもtkinterが使えなければ、最初に見つかった物を使い、下でエラーとして知らせる
+# /usr/bin/python3（Appleのスタブ）は最後の保険のみ
+PYTHON3=""
+FIRST_FOUND=""
+for candidate in \
+    /opt/homebrew/bin/python3.14 \
+    /opt/homebrew/bin/python3.13 \
+    /opt/homebrew/bin/python3.12 \
+    /opt/homebrew/bin/python3.11 \
+    /opt/homebrew/bin/python3.10 \
+    /opt/homebrew/bin/python3 \
+    /usr/local/bin/python3.14 \
+    /usr/local/bin/python3.13 \
+    /usr/local/bin/python3.12 \
+    /usr/local/bin/python3.11 \
+    /usr/local/bin/python3 \
+    /Library/Frameworks/Python.framework/Versions/Current/bin/python3 \
+    /usr/bin/python3; do
+    if [ -x "$candidate" ]; then
+        [ -z "$FIRST_FOUND" ] && FIRST_FOUND="$candidate"
+        if "$candidate" -c "import tkinter" >/dev/null 2>&1; then
+            PYTHON3="$candidate"
+            break
+        fi
+    fi
+done
+
+if [ -z "$PYTHON3" ]; then
+    PYTHON3="$FIRST_FOUND"
+fi
+
+if [ -z "$PYTHON3" ]; then
+    log_and_alert "Python3が見つかりません。同梱の「CineBoxを直す.command」を実行するか、https://www.python.org から Python 3 を入れてください。"
+    exit 1
+fi
+
+TK_CHECK=$("$PYTHON3" -c "import tkinter" 2>&1)
+if [ $? -ne 0 ]; then
+    log_and_alert "tkinterが見つかりません（使用Python: $PYTHON3）。同梱の「CineBoxを直す.command」を実行するか、次を実行してください: brew install python-tk
+
+詳細:
+$TK_CHECK"
+    exit 1
+fi
+
+if [ ! -f "$APP" ]; then
+    log_and_alert "本体(app.py)が見つかりません: $APP
+CineBox.app が壊れています。ZIPから入れ直してください（保存データは消えません）。"
+    exit 1
+fi
+
+# macOSのウィンドウ状態復元を無効化（前回終了時の状態を復元しようとして起動が不安定になるのを防ぐ）
+/usr/bin/defaults write com.yoshotaka.cinebox NSQuitAlwaysKeepsWindows -bool false 2>/dev/null
+
+export __CFBundleIdentifier="com.yoshotaka.cinebox"
+
+# --- 本体を実行し、標準出力・エラーをまとめて取得 ---
+# -B : .pyc / __pycache__ を作らない（アプリの中を汚さない）
+cd "$RESOURCES" || exit 1
+OUTPUT=$( (exec -a "CineBox" "$PYTHON3" -B "$APP") 2>&1 )
+EXIT_CODE=$?
+
+if [ $EXIT_CODE -ne 0 ]; then
+    log_and_alert "$OUTPUT"
+fi
+
+exit $EXIT_CODE
