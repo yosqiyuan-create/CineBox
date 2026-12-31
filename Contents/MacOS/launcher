@@ -1,5 +1,5 @@
 #!/bin/bash
-# CineBox 起動ランチャー（v0.5）
+# CineBox 起動ランチャー（v0.6）
 # ・bash(/bin/bash)で動かす（macOSに必ず入っている）
 # ・Pythonは「tkinterが使える物」を優先して探す
 # ・正常終了時：何もしない / 異常終了時：デスクトップにエラーログを作成しアラートを出す
@@ -18,7 +18,7 @@ log_and_alert() {
     local message="$1"
     {
         echo "=== ERROR REPORT ==="
-        echo "【アプリ概要】 CineBox HDDメディアライブラリ v0.5 by Urushihara"
+        echo "【アプリ概要】 CineBox HDDメディアライブラリ v0.6 by Urushihara"
         echo "【発生日時】   $(date '+%Y-%m-%d %H:%M:%S')"
         echo "【環境】       macOS $(sw_vers -productVersion 2>/dev/null) / $(uname -m)"
         echo "【アプリの場所】 $DIR"

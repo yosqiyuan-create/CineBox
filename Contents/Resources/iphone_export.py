@@ -41,7 +41,7 @@ def poster_source(item):
     return image_loader.cached_file_path(item.get("poster_url"))
 
 
-def build_works(data, is_domestic, meta_key):
+def build_works(data, is_domestic, meta_key, hdd_label=None):
     """画面上の一覧（再スキャンで印・手動修正を反映済みのもの）から、
     iPhone用の作品リストを作る。戻り値: (works, poster_sources)
     poster_sources: {ZIP内のファイル名: 元ファイルのパス}"""
@@ -65,7 +65,7 @@ def build_works(data, is_domestic, meta_key):
                 "watched": bool(it.get("watched")),   # 観た／観てない
                 "favorite": bool(it.get("favorite")),
                 "watch_wish": bool(it.get("watch")),  # 「観たい」
-                "hdd": it.get("hdd") or "",
+                "hdd": (hdd_label(it.get("hdd")) if hdd_label else it.get("hdd")) or "",
                 "poster": poster_name,                # ポスター無しは空文字
                 "desc": it.get("desc"),
                 "cast": it.get("cast"),

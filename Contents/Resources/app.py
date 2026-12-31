@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""CineBox — HDDメディアライブラリ v0.5 by Urushihara"""
+"""CineBox — HDDメディアライブラリ v0.6 by Urushihara"""
 
 import sys, os, itertools, shutil, unicodedata, re, json, zipfile
 import tkinter as tk
@@ -15,6 +15,7 @@ import wiki_client
 import app_settings
 import iphone_export
 import app_updater
+import library_store
 
 # ══════════════════════════════════════════════════════════
 #  カラーパレット（Appleライトテーマ）
@@ -38,9 +39,9 @@ ROW_B     = "#FAFAFA"
 SEL_COLOR = "#D6EBFF"
 FONT      = "Helvetica"
 
-APP_VERSION = "0.5"
+APP_VERSION = "0.6"
 APP_AUTHOR = "Urushihara"
-APP_BUILD_TAG = "2026-12-31-appzip-45"
+APP_BUILD_TAG = "2026-12-31-hide-alias-manual-scan-46"
 # 表示用タブ（ユーザーに見える9分類）。データ自体はfile_scanner.BASE_TABS
 # （movie/drama/anime/music/adult/other）の6分類のまま保持し、映画・ドラマ・
 # アニメはここでTMDb照合結果の制作国を見て「国内/海外」に振り分けて表示する。
@@ -117,12 +118,14 @@ class CineBoxApp:
         self._hdd_all_names = [h["name"] for h in self._hdd_status]
         # config.json（APIキー保存用）が無ければひな形を作る
         tmdb_client.ensure_config_exists()
-        # 登録済み・接続中HDDを実際にスキャンして作品一覧を取得
-        self._data = file_scanner.scan_all(self._hdd_status)
-        # 前回スキャン時からのファイル増減（追加/削除）をHDDごとに検出する
-        # （HDDを初めてスキャンする場合は比較対象が無いため、今回の結果を
-        #   ベースラインとして保存するだけで、差分報告は行わない）
-        self._hdd_changes = hdd_snapshot.detect_and_update(self._data, self._hdd_status)
+        # v0.6：起動時にHDDの検索（スキャン）はしない。前回の検索結果を読むだけ。
+        # 検索は、HDDごとの「検索」ボタンを押した時だけ行う。
+        self._aliases = library_store.load_aliases()   # HDDの表示名
+        self._hidden  = library_store.load_hidden()    # 「消去」した作品の記録
+        self._scanning = False
+        self._data = library_store.load_data(self._hdd_status, file_scanner.BASE_TABS)
+        self._drop_hidden(self._data)
+        self._hdd_changes = {}
         # 前回までに保存された変更内容（観たい・TMDb照合結果など）を反映する
         self._metadata_store = metadata_store.load()
         self._apply_saved_metadata()
@@ -657,7 +660,7 @@ class CineBoxApp:
             sec = tk.Frame(inner, bg=WHITE)
             sec.pack(fill=tk.X, padx=14, pady=(12,4))
             on = hdd_name in self._hdd_on_names
-            tk.Label(sec, text=("● " if on else "○ ") + hdd_name, font=(FONT,12,"bold"),
+            tk.Label(sec, text=("● " if on else "○ ") + self._hdd_disp(hdd_name), font=(FONT,12,"bold"),
                      bg=WHITE, fg=TEXT if on else TEXT3).pack(anchor="w")
 
             added = ch.get("added") or []
@@ -751,7 +754,7 @@ class CineBoxApp:
                 status_lbl.config(text=msg)
                 return
             popup.destroy()
-            self._show_toast(f"「{name}」として登録しました。ライブラリを再スキャンします…")
+            self._show_toast(f"「{name}」として登録しました。画面上部の「🔍検索」を押すと、中の作品を読み込みます")
             self._full_rescan_and_rebuild()
 
         footer = tk.Frame(content, bg=WHITE)
@@ -761,17 +764,16 @@ class CineBoxApp:
                   bg=BG, fg=TEXT, hov=SEPARATOR).pack(side=tk.LEFT, padx=(8,0))
 
     def _full_rescan_and_rebuild(self):
-        """HDD一覧・スキャン結果を最初から作り直し、画面全体を再構築する
-        （新しいHDDを登録した直後など、アプリを起動し直すのと同じ状態に
-        したい時に使う）。"""
-        self.root.title("CineBox — 再スキャン中...")
+        """HDD一覧を取り直し、前回の検索結果から画面全体を作り直す（HDDは検索しない）。
+        新しいHDDを登録した直後などに使う。検索は各HDDの「検索」ボタンで行う。"""
+        self.root.title("CineBox — 読み込み中...")
         self.root.update()
-
         self._hdd_status    = hdd_manager.refresh_status()
         self._hdd_on_names   = {h["name"] for h in self._hdd_status if h["connected"]}
         self._hdd_all_names  = [h["name"] for h in self._hdd_status]
-        self._data = file_scanner.scan_all(self._hdd_status)
-        self._hdd_changes = hdd_snapshot.detect_and_update(self._data, self._hdd_status)
+        self._data = library_store.load_data(self._hdd_status, file_scanner.BASE_TABS)
+        self._drop_hidden(self._data)
+        self._hdd_changes = {}
         self._apply_saved_metadata()
         self._update_new_works()
         if tmdb_client.has_api_key():
@@ -779,7 +781,10 @@ class CineBoxApp:
             self.root.update()
             self._match_tmdb_metadata()
         self._build_recommendations()
+        self._rebuild_ui()
 
+    def _rebuild_ui(self):
+        """画面部品をすべて作り直す（データはそのまま）。"""
         for w in self.root.winfo_children():
             w.destroy()
         # 壊した画面部品への古い参照を捨てる（残っていると、作り直しの途中で
@@ -791,10 +796,295 @@ class CineBoxApp:
         self._detail_popup = None
         self._sel_frame = None
         self._sel_orig = None
-
         self._setup_window()
         self._build_ui()
         self._rotate_rec()
+
+    # ── HDDの表示名（中の名前＝記号は変えない） ─────────────────
+    def _hdd_disp(self, name):
+        """画面に出すHDDの名前。表示名を付けていればそれ、無ければ元の名前。"""
+        return (getattr(self, "_aliases", None) or {}).get(name) or name
+
+    def _hdd_key_from_disp(self, disp):
+        for n in self._hdd_all_names:
+            if self._hdd_disp(n) == disp:
+                return n
+        return disp
+
+    # ── 前回の検索結果の保存 ───────────────────────────────
+    def _save_cache_for(self, hdd_names):
+        import traceback
+        try:
+            library_store.save_hdds(self._data, self._hdd_status, set(hdd_names))
+        except Exception:
+            self._log_error("検索結果の保存に失敗しました（次に開いた時、前の状態に戻る可能性があります）\n"
+                            + traceback.format_exc())
+
+    def _save_cache_for_item(self, item):
+        if item and item.get("hdd"):
+            self._save_cache_for([item["hdd"]])
+
+    # ── HDDごとの「検索」：押した時だけ、そのHDDを検索する ───────────
+    def _start_hdd_scan(self, name):
+        import threading, traceback
+        if self._scanning:
+            self._show_toast("いま別のHDDを検索中です。終わってからもう一度押してください")
+            return
+        st = [h for h in self._hdd_status if h["name"] == name]
+        if not st or not st[0].get("connected"):
+            self._show_toast(f"「{self._hdd_disp(name)}」は接続されていません")
+            return
+        self._scanning = True
+        disp = self._hdd_disp(name)
+        progress = tk.Toplevel(self.root)
+        progress.title("検索中...")
+        progress.configure(bg=WHITE)
+        progress.geometry("420x150")
+        progress.resizable(False, False)
+        progress.transient(self.root)
+        progress.protocol("WM_DELETE_WINDOW", lambda: None)
+        f = tk.Frame(progress, bg=WHITE, padx=20, pady=18)
+        f.pack(fill=tk.BOTH, expand=True)
+        tk.Label(f, text=f"🔍  「{disp}」を検索しています", font=(FONT,12,"bold"), bg=WHITE, fg=TEXT).pack(anchor="w")
+        tk.Label(f, text="HDDの中を読むだけです（書き込みません）。終わるまでお待ちください。",
+                 font=(FONT,9), bg=WHITE, fg=TEXT3).pack(anchor="w", pady=(2,10))
+        pbar = ttk.Progressbar(f, orient="horizontal", length=380, mode="indeterminate")
+        pbar.pack()
+        pbar.start(12)
+
+        def finish_ok(result):
+            pbar.stop()
+            progress.destroy()
+            try:
+                self._apply_scan_result(name, st, result)
+            except Exception:
+                self._log_error(f"「{disp}」の検索結果を取り込めませんでした\n" + traceback.format_exc())
+            finally:
+                self._scanning = False
+
+        def finish_error(tb):
+            pbar.stop()
+            progress.destroy()
+            self._scanning = False
+            self._log_error(f"「{disp}」の検索に失敗しました\n" + tb)
+
+        def worker():
+            try:
+                result = file_scanner.scan_all(st)
+                self._call_in_ui(finish_ok, result)
+            except Exception:
+                self._call_in_ui(finish_error, traceback.format_exc())
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _apply_scan_result(self, name, st, result):
+        """1つのHDDの検索結果を取り込む。そのHDDの分だけ入れ替え、ほかのHDDはそのまま。"""
+        self._drop_hidden(result)
+        for tab in list(self._data.keys()):
+            self._data[tab] = [it for it in self._data[tab] if it.get("hdd") != name]
+        for tab, items in result.items():
+            self._data.setdefault(tab, []).extend(items)
+        self._hdd_changes = hdd_snapshot.detect_and_update(result, st)
+        self._apply_saved_metadata()
+        self._update_new_works()
+        if tmdb_client.has_api_key():
+            self.root.title("CineBox — TMDbと照合中...")
+            self.root.update()
+            self._match_tmdb_metadata()
+        self._save_cache_for([name])
+        self._build_recommendations()
+        total = sum(1 for items in self._data.values() for it in items if it.get("hdd") == name)
+        self._rebuild_ui()
+        self._show_toast(f"「{self._hdd_disp(name)}」の検索が終わりました：{total}件")
+        if self._hdd_changes:
+            added = sum(len(c["added"]) for c in self._hdd_changes.values())
+            removed = sum(len(c["removed"]) for c in self._hdd_changes.values())
+            parts = ([f"追加{added}件"] if added else []) + ([f"削除{removed}件"] if removed else [])
+            msg = "HDD変化を検知：" + "・".join(parts)
+            self.root.after(1500, lambda: self._show_toast(msg, "詳細を見る", self._open_hdd_changes_dialog))
+
+    # ── 作品の登録だけを消す（「消去」）。HDDのファイルは消さない ─────────
+    def _drop_hidden(self, data):
+        keys = set(self._hidden or {})
+        if not keys:
+            return
+        for tab in list(data.keys()):
+            data[tab] = [it for it in data[tab] if self._meta_key(it) not in keys]
+
+    def _hide_item(self, item):
+        """CineBoxの登録だけを消し、次の検索でも再登録されないよう記録する。
+        観た・お気に入り・ポスター等の保存データは残す（「戻す」で元通りになる）。"""
+        import traceback, copy
+        from tkinter import messagebox
+        title = item.get("title") or ""
+        if not messagebox.askyesno("登録の消去", f"『{title}』の登録を消しますか。HDDのファイルは残ります"):
+            return
+        key = self._meta_key(item)
+        base = self._find_item_base_tab(item)
+        root_path = None
+        for h in self._hdd_status:
+            if h["name"] == item.get("hdd"):
+                root_path = h.get("path")
+        try:
+            snap = json.loads(json.dumps(copy.deepcopy(item), default=list))
+            entry = {"title": title, "hdd": item.get("hdd"), "rel_path": item.get("rel_path"),
+                     "tab": base, "root": root_path, "item": snap}
+            library_store.hide(key, entry)
+            self._hidden = library_store.load_hidden()
+        except Exception:
+            self._log_error(f"『{title}』の登録を消せませんでした（何も変えていません）\n" + traceback.format_exc())
+            return
+        if base:
+            try:
+                self._data[base].remove(item)
+            except ValueError:
+                pass
+        self._save_cache_for_item(item)
+        popup = getattr(self, "_detail_popup", None)
+        if popup is not None:
+            try:
+                popup.destroy()
+            except Exception:
+                pass
+            self._detail_popup = None
+        self._build_recommendations()
+        self._populate()
+        self._show_toast(f"『{title}』の登録を消しました（設定の「消した作品を戻す」から戻せます）")
+
+    def _restore_hidden(self, key):
+        import traceback
+        try:
+            entry = library_store.unhide(key)
+            self._hidden = library_store.load_hidden()
+        except Exception:
+            self._log_error("消した作品を戻せませんでした\n" + traceback.format_exc())
+            return False
+        item = (entry or {}).get("item")
+        tab = (entry or {}).get("tab")
+        st = [h for h in self._hdd_status if h["name"] == (entry or {}).get("hdd")]
+        if item and tab and st and st[0].get("connected"):
+            old_root, new_root = entry.get("root"), st[0].get("path")
+            if old_root and new_root and old_root != new_root:
+                library_store._rebase(item, old_root, new_root)
+            self._data.setdefault(tab, []).append(item)
+            self._apply_saved_metadata()
+            self._save_cache_for([item["hdd"]])
+            self._build_recommendations()
+            self._populate()
+            self._show_toast(f"『{item.get('title')}』を戻しました")
+        else:
+            self._show_toast("戻す準備ができました。そのHDDをつないで「検索」を押すと一覧に出ます")
+        return True
+
+    # ── 設定（HDDの表示名・検索／消した作品を戻す） ─────────────────
+    def _open_settings_dialog(self):
+        import traceback
+        popup = tk.Toplevel(self.root)
+        popup.title("設定")
+        popup.configure(bg=WHITE)
+        popup.geometry("640x620")
+        popup.minsize(520, 420)
+        popup.transient(self.root)
+        self._settings_popup = popup
+        state = {"dirty": False}
+
+        def close():
+            popup.destroy()
+            if state["dirty"]:
+                self._rebuild_ui()          # 表示名の変更を、一覧・絞り込み・詳細へ反映
+        popup.protocol("WM_DELETE_WINDOW", close)
+
+        outer = tk.Frame(popup, bg=WHITE)
+        outer.pack(fill=tk.BOTH, expand=True)
+        footer = tk.Frame(outer, bg=WHITE)
+        footer.pack(fill=tk.X, side=tk.BOTTOM, padx=20, pady=(0,14))
+        self._btn(footer, "閉じる", cmd=close, px=16, py=7).pack(side=tk.RIGHT)
+        canvas = tk.Canvas(outer, bg=WHITE, highlightthickness=0)
+        sb = tk.Scrollbar(outer, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=sb.set)
+        sb.pack(side=tk.RIGHT, fill=tk.Y)
+        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        inner = tk.Frame(canvas, bg=WHITE)
+        wid = canvas.create_window((0,0), window=inner, anchor="nw")
+        inner.bind("<Configure>", lambda e=None: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e=None: canvas.itemconfig(wid, width=e.width))
+        self._settings_inner = inner
+
+        def render():
+            for w in inner.winfo_children():
+                w.destroy()
+            body = tk.Frame(inner, bg=WHITE)
+            body.pack(fill=tk.X, padx=20, pady=16)
+
+            # ① HDDの名前と検索
+            tk.Label(body, text="💽  HDDの名前と検索", font=(FONT,13,"bold"), bg=WHITE, fg=TEXT).pack(anchor="w")
+            tk.Label(body, text=("「表示名」を書き換えると、一覧・絞り込み・作品の詳細・iPhone用書き出しの名前が変わります。"
+                                 "変わるのはCineBoxの中の表示名だけで、HDD自体の名前やCineBoxの中の記号は変わりません"
+                                 "（作品との結び付きもそのままです）。空にして保存すると元の名前に戻ります。"),
+                     font=(FONT,9), bg=WHITE, fg=TEXT3, wraplength=560, justify="left").pack(anchor="w", pady=(2,8))
+            if not self._hdd_status:
+                tk.Label(body, text="登録されたHDDはまだありません。", font=(FONT,10), bg=WHITE, fg=TEXT3).pack(anchor="w")
+            for h in self._hdd_status:
+                name = h["name"]
+                on = h["connected"]
+                row = tk.Frame(body, bg=BG, padx=10, pady=8)
+                row.pack(fill=tk.X, pady=3)
+                top = tk.Frame(row, bg=BG)
+                top.pack(fill=tk.X)
+                tk.Label(top, text=("● " if on else "○ ") + f"元の名前：{name}" + ("" if on else "（未接続）"),
+                         font=(FONT,10), bg=BG, fg=GREEN if on else TEXT3).pack(side=tk.LEFT)
+                scan = self._btn(top, "🔍 検索", cmd=lambda n=name: (close(), self._start_hdd_scan(n)),
+                                 px=10, py=4, fs=10, bg=ACCENT if on else SEPARATOR, fg=WHITE if on else TEXT3)
+                scan.pack(side=tk.RIGHT)
+                line = tk.Frame(row, bg=BG)
+                line.pack(fill=tk.X, pady=(6,0))
+                tk.Label(line, text="表示名", font=(FONT,10), bg=BG, fg=TEXT2).pack(side=tk.LEFT)
+                var = tk.StringVar(value=(self._aliases or {}).get(name, ""))
+                ent = tk.Entry(line, textvariable=var, font=(FONT,12), bg=WHITE, relief="flat",
+                               highlightthickness=1, highlightbackground=BORDER)
+                ent.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(8,8), ipady=4)
+                msg = tk.Label(row, text="", font=(FONT,9), bg=BG, fg=RED, anchor="w", justify="left", wraplength=540)
+                def save(n=name, v=var, m=msg):
+                    try:
+                        ok, text = library_store.set_alias(n, v.get(), self._hdd_all_names)
+                    except Exception:
+                        self._log_error("HDDの表示名を保存できませんでした\n" + traceback.format_exc())
+                        return
+                    if not ok:
+                        m.config(text="⚠ " + text, fg=RED)
+                        self._show_toast("⚠ " + text)
+                        return
+                    self._aliases = library_store.load_aliases()
+                    state["dirty"] = True
+                    m.config(text="保存しました。" + (f"表示名：「{self._hdd_disp(n)}」" if v.get().strip() else "元の名前に戻しました。"), fg=GREEN)
+                self._btn(line, "保存", cmd=save, px=12, py=5, fs=10).pack(side=tk.LEFT)
+                msg.pack(fill=tk.X, pady=(4,0))
+                ent.bind("<Return>", lambda e=None, f=save: f())
+
+            tk.Frame(body, bg=SEPARATOR, height=1).pack(fill=tk.X, pady=14)
+
+            # ② 消した作品を戻す
+            tk.Label(body, text="↩  消した作品を戻す", font=(FONT,13,"bold"), bg=WHITE, fg=TEXT).pack(anchor="w")
+            tk.Label(body, text=("「消去」した作品の一覧です。「戻す」を押すと一覧に戻ります（観た・お気に入りなどの印も元のままです）。"
+                                 "ここにある作品は、HDDを検索しても再登録されません。"),
+                     font=(FONT,9), bg=WHITE, fg=TEXT3, wraplength=560, justify="left").pack(anchor="w", pady=(2,8))
+            hidden = self._hidden or {}
+            if not hidden:
+                tk.Label(body, text="消した作品はありません。", font=(FONT,10), bg=WHITE, fg=TEXT3).pack(anchor="w")
+            for key, e in sorted(hidden.items(), key=lambda kv: kv[1].get("hidden_at", ""), reverse=True):
+                row = tk.Frame(body, bg=BG, padx=10, pady=8)
+                row.pack(fill=tk.X, pady=3)
+                left = tk.Frame(row, bg=BG)
+                left.pack(side=tk.LEFT, fill=tk.X, expand=True)
+                tk.Label(left, text=e.get("title") or key, font=(FONT,11,"bold"), bg=BG, fg=TEXT,
+                         anchor="w", wraplength=400, justify="left").pack(anchor="w")
+                tk.Label(left, text=f"{self._hdd_disp(e.get('hdd'))}　{e.get('rel_path') or ''}　（{e.get('hidden_at','')}に消去）",
+                         font=(FONT,9), bg=BG, fg=TEXT3, anchor="w", wraplength=400, justify="left").pack(anchor="w")
+                def do_restore(k=key):
+                    if self._restore_hidden(k):
+                        render()
+                self._btn(row, "戻す", cmd=do_restore, px=14, py=5, fs=10).pack(side=tk.RIGHT)
+        render()
 
     def _open_episode_rename_dialog(self, series_item, ep, on_rematch=None):
         """シリーズ内の1話だけをリネームするダイアログ。TMDbから取得できた
@@ -875,6 +1165,7 @@ class CineBoxApp:
             ep["filename"] = new_name
             ep["rel_path"] = os.path.relpath(new_path, root) if root else new_name
             ep["title"] = file_scanner._make_title(new_name)
+            self._save_cache_for_item(series_item)
             popup.destroy()
             self._show_toast("話数のファイル名を変更しました")
             if on_rematch:
@@ -1117,7 +1408,7 @@ class CineBoxApp:
                  bg=WHITE, fg=TEXT).pack(anchor="w")
         tk.Label(content, text=heading, font=(FONT,10), bg=WHITE, fg=TEXT2,
                  wraplength=500, justify="left").pack(anchor="w", pady=(2,10))
-        tk.Label(content, text="削除するとFinderのゴミ箱に移動します（完全には消えません）。",
+        tk.Label(content, text="「ファイル消去」を押すと、確認のあとFinderのゴミ箱へ移します（完全には消えません）。1つずつ、手で選んで消します。",
                  font=(FONT,10), bg=WHITE, fg=TEXT3).pack(anchor="w", pady=(0,10))
 
         wrap = tk.Frame(content, bg=WHITE, highlightbackground=BORDER, highlightthickness=1)
@@ -1152,16 +1443,17 @@ class CineBoxApp:
                 tk.Label(left, text=title_txt, font=(FONT,11,"bold"), bg=row_bg, fg=TEXT,
                          anchor="w", wraplength=340, justify="left").pack(anchor="w")
                 on = it.get("hdd") in self._hdd_on_names
-                meta_txt = f"{it.get('hdd')}　{self._human_size(it.get('size') or 0)}　{it.get('rel_path') or ''}"
+                meta_txt = f"{self._hdd_disp(it.get('hdd'))}　{self._human_size(it.get('size') or 0)}　{it.get('rel_path') or ''}"
                 tk.Label(left, text=meta_txt, font=(FONT,9), bg=row_bg,
                          fg=TEXT2 if on else RED, anchor="w", wraplength=340, justify="left").pack(anchor="w")
 
-                del_btn = tk.Label(row, text="🗑 削除", font=(FONT,10,"bold"), bg="#FFD6D6",
+                del_btn = tk.Label(row, text="🗑 ファイル消去", font=(FONT,10,"bold"), bg="#FFD6D6",
                                    fg="#B00020", padx=8, pady=5, cursor="hand2")
                 del_btn.pack(side=tk.RIGHT, padx=(8,0))
                 del_btn.bind("<Button-1>", lambda e, it=it: do_delete(it))
 
         def do_delete(it):
+            import traceback
             if it.get("hdd") not in self._hdd_on_names:
                 self._show_toast("このHDDは接続されていません。")
                 return
@@ -1169,22 +1461,31 @@ class CineBoxApp:
                 self._show_toast("ファイル（またはフォルダ）が見つかりません。")
                 return
             from tkinter import messagebox
+            fname = os.path.basename(it["path"])
             warn = ""
             if it.get("is_group"):
-                warn = f"\n\n※これはシリーズ全体（{len(it.get('episode_files') or [])}話）が入ったフォルダです。フォルダごと削除されます。"
+                warn = f"\n\n※これはシリーズ全体（{len(it.get('episode_files') or [])}話）が入ったフォルダです。フォルダごとゴミ箱へ移ります。"
             if not messagebox.askyesno(
-                "削除の確認",
-                f"「{it['title']}」をゴミ箱へ移動します。\n{it.get('hdd')} / {it.get('rel_path')}{warn}\n\nよろしいですか？"):
+                "ファイル消去の確認",
+                f"このファイルをゴミ箱へ移しますか。\nファイル名：{fname}\nHDD：{self._hdd_disp(it.get('hdd'))}\n"
+                f"大きさ：{self._human_size(it.get('size') or 0)}{warn}"):
                 return
             ok, msg = self._move_to_trash(it["path"])
             if not ok:
-                self._log_error(f"削除に失敗しました：{msg}")
+                # ゴミ箱へ移せなかった時は、完全に消す方へは切り替えない。エラーを全文で出すだけ。
+                self._log_error("ファイル消去：ゴミ箱へ移せませんでした（ファイルは消していません）\n"
+                                f"ファイル名：{fname}\nHDD：{self._hdd_disp(it.get('hdd'))}\n場所：{it['path']}\n"
+                                f"エラーの全文：\n{msg}")
                 return
             self._remove_item_from_library(it)
-            remaining.remove(it)
+            self._save_cache_for_item(it)
+            try:
+                remaining.remove(it)
+            except ValueError:
+                pass
             render_rows()
             self._populate()
-            self._show_toast(f"「{it['title']}」をゴミ箱へ移動しました")
+            self._show_toast(f"「{it['title']}」をゴミ箱へ移しました")
 
         render_rows()
 
@@ -1251,6 +1552,7 @@ class CineBoxApp:
         # 保存データのキーをリネーム後のパスへ移行してから保存
         self._metadata_store.pop(old_key, None)
         self._persist_item(item)
+        self._save_cache_for_item(item)
 
         return True, "OK"
 
@@ -1282,6 +1584,7 @@ class CineBoxApp:
                         it["title"] = file_scanner._make_title(old_name)
                     self._metadata_store.pop(current_key, None)
                     self._persist_item(it)
+                    self._save_cache_for_item(it)
                     break
         self._last_rename = None
         self._populate()
@@ -1592,7 +1895,7 @@ class CineBoxApp:
         for h in self._hdd_status:
             state = "接続中" if h["connected"] else "未接続"
             path = h.get("path") or "(未接続のためパスなし)"
-            lines.append(f"  - {h['name']}  [{state}]  {path}")
+            lines.append(f"  - {self._hdd_disp(h['name'])}（元の名前：{h['name']}）  [{state}]  {path}")
         lines.append("")
 
         lines.append("【HDD変化検知（前回スキャンとの差分）】")
@@ -1600,7 +1903,7 @@ class CineBoxApp:
             lines.append("  変化なし（または全HDDが今回初めてのスキャン）")
         else:
             for hdd_name, ch in self._hdd_changes.items():
-                lines.append(f"  - {hdd_name}：追加{len(ch.get('added') or [])}件・削除{len(ch.get('removed') or [])}件")
+                lines.append(f"  - {self._hdd_disp(hdd_name)}：追加{len(ch.get('added') or [])}件・削除{len(ch.get('removed') or [])}件")
         lines.append("")
 
         for tab_id, tab_label in TAB_LABELS.items():
@@ -1612,7 +1915,7 @@ class CineBoxApp:
             for it in items:
                 dup_mark = "  ← 同名あり" if title_counts.get(it["title"], 0) > 1 else ""
                 lines.append(f"  - {it['title']}")
-                lines.append(f"      HDD: {it['hdd']} / パス: {it.get('rel_path','?')}{dup_mark}")
+                lines.append(f"      HDD: {self._hdd_disp(it['hdd'])} / パス: {it.get('rel_path','?')}{dup_mark}")
             lines.append("")
 
         lines.append("=" * 50)
@@ -1801,7 +2104,7 @@ class CineBoxApp:
             space_txt = f"　空き: {self._human_size(free_bytes)}" if free_bytes is not None else ""
             if insufficient:
                 space_txt += "（容量不足）"
-            row = tk.Label(content, text=f"💾  {h['name']}{space_txt}", font=(FONT,12),
+            row = tk.Label(content, text=f"💾  {self._hdd_disp(h['name'])}{space_txt}", font=(FONT,12),
                            bg=WHITE, fg=("#B00020" if insufficient else TEXT), anchor="w", padx=10, pady=8,
                            cursor="hand2")
             row.pack(fill=tk.X, pady=2)
@@ -2224,8 +2527,13 @@ class CineBoxApp:
             f.pack(side=tk.LEFT, padx=4)
             tk.Label(f, text="●" if on else "○", font=(FONT, 9),
                      bg=WHITE, fg=GREEN if on else TEXT3).pack(side=tk.LEFT)
-            tk.Label(f, text=name, font=(FONT, 10),
+            tk.Label(f, text=self._hdd_disp(name), font=(FONT, 10),
                      bg=WHITE, fg=TEXT if on else TEXT3).pack(side=tk.LEFT, padx=(2,0))
+            scan_lbl = tk.Label(f, text="🔍検索", font=(FONT, 9, "bold"),
+                                bg=BG if on else WHITE, fg=ACCENT if on else TEXT3,
+                                padx=6, pady=2, cursor="hand2" if on else "arrow")
+            scan_lbl.pack(side=tk.LEFT, padx=(4,0))
+            scan_lbl.bind("<Button-1>", lambda e=None, n=name: self._start_hdd_scan(n))
 
         add_hdd_btn = tk.Label(rf, text="＋ HDDを登録", font=(FONT,10,"bold"), bg=BG, fg=ACCENT,
                                padx=8, pady=4, cursor="hand2")
@@ -2233,6 +2541,13 @@ class CineBoxApp:
         add_hdd_btn.bind("<Button-1>", lambda e=None: self._open_add_hdd_dialog())
         add_hdd_btn.bind("<Enter>", lambda e=None: add_hdd_btn.config(bg=SEPARATOR))
         add_hdd_btn.bind("<Leave>", lambda e=None: add_hdd_btn.config(bg=BG))
+
+        set_btn = tk.Label(rf, text="⚙ 設定", font=(FONT,10,"bold"), bg=BG, fg=TEXT2,
+                           padx=8, pady=4, cursor="hand2")
+        set_btn.pack(side=tk.LEFT, padx=(6,0))
+        set_btn.bind("<Button-1>", lambda e=None: self._open_settings_dialog())
+        set_btn.bind("<Enter>", lambda e=None: set_btn.config(bg=SEPARATOR))
+        set_btn.bind("<Leave>", lambda e=None: set_btn.config(bg=BG))
 
     # ── タブ ──────────────────────────────────────────────
     def _build_tabs(self):
@@ -2322,7 +2637,7 @@ class CineBoxApp:
         for fid, flabel, vals, w in [
             ("genre",   "ジャンル", self._genre_filter_options(), 12),
             ("country", "国",      ["すべて","日本","アメリカ","韓国","フランス","イギリス","中国"], 9),
-            ("hdd",     "HDD",     ["すべて"]+self._hdd_all_names, 9),
+            ("hdd",     "HDD",     ["すべて"]+[self._hdd_disp(n) for n in self._hdd_all_names], 11),
             ("rating",  "評価",    ["すべて","★9.0以上","★8.0以上","★7.0以上","★6.0以上"], 11),
         ]:
             tk.Label(r2, text=flabel, font=(FONT,9), bg=BG, fg=TEXT3).pack(side=tk.LEFT, padx=(6,1))
@@ -2756,7 +3071,7 @@ class CineBoxApp:
             extra = f"  📺 {w['total_episodes']}話" if w.get("total_episodes") is not None else ""
             tk.Label(row, text=f"[{w.get('category')}]  {w['title']}{extra}", font=(FONT, 11, "bold"),
                      bg=row_bg, fg=TEXT, anchor="w", wraplength=520, justify="left").pack(anchor="w")
-            tk.Label(row, text=f"{w.get('hdd')}　{w.get('rel_path')}", font=(FONT, 9), bg=row_bg,
+            tk.Label(row, text=f"{self._hdd_disp(w.get('hdd'))}　{w.get('rel_path')}", font=(FONT, 9), bg=row_bg,
                      fg=TEXT3, anchor="w", wraplength=520, justify="left").pack(anchor="w")
         footer = tk.Frame(content, bg=WHITE)
         footer.pack(fill=tk.X)
@@ -3052,7 +3367,8 @@ class CineBoxApp:
 
         hdd_sel = fv["hdd"].get() if "hdd" in fv else "すべて"
         if hdd_sel != "すべて":
-            items = [i for i in items if i.get("hdd") == hdd_sel]
+            hdd_key = self._hdd_key_from_disp(hdd_sel)
+            items = [i for i in items if i.get("hdd") == hdd_key]
 
         rating_sel = fv["rating"].get() if "rating" in fv else "すべて"
         threshold = self._RATING_FILTER_THRESHOLDS.get(rating_sel)
@@ -3107,6 +3423,11 @@ class CineBoxApp:
                 msg = "この印の条件に合う作品がありません"
             else:
                 msg = "データがありません"
+                unscanned = [h["name"] for h in self._hdd_status
+                             if h["connected"] and not library_store.has_cache(h["name"])]
+                if unscanned:
+                    msg = ("まだ検索していないHDDがあります：" + "・".join(self._hdd_disp(n) for n in unscanned)
+                           + "\n画面の上の「🔍検索」を押すと、そのHDDの作品を読み込みます")
             tk.Label(self._inner, text=msg,
                      font=(FONT,13), fg=TEXT3, bg=WHITE, pady=60).pack()
             return
@@ -3207,7 +3528,7 @@ class CineBoxApp:
         tk.Label(top, text=rating_text, font=(FONT,12),
                  bg=row_bg, fg=STAR, padx=6).pack(side=tk.RIGHT)
         hdd = item["hdd"]
-        tk.Label(top, text=hdd, font=(FONT,10,"bold"), bg=row_bg,
+        tk.Label(top, text=self._hdd_disp(hdd), font=(FONT,10,"bold"), bg=row_bg,
                  fg=GREEN if hdd in self._hdd_on_names else TEXT3, padx=4).pack(side=tk.RIGHT)
 
         # ジャンル・年・国
@@ -3258,6 +3579,9 @@ class CineBoxApp:
         ck.bind("<Button-1>", lambda e=None: toggle())
         # 「観た／観てない」とお気に入りの星（押すたびに切り替わり、保存される）
         self._add_mark_toggles(bottom, item, row_bg, fs=11, on_change=self._populate_keep_scroll)
+        del_lbl = tk.Label(bottom, text="🗑 消去", font=(FONT,10), bg=row_bg, fg="#B00020", cursor="hand2")
+        del_lbl.pack(side=tk.RIGHT)
+        del_lbl.bind("<Button-1>", lambda e=None, it=item: self._hide_item(it))
         # 再生・Finder表示（右端）
         fin_b = self._btn(bottom, "📁 Finder", cmd=lambda it=item: self._reveal_in_finder(it),
                           px=8, py=3, fs=10, bg=BG, fg=TEXT, hov=SEPARATOR)
@@ -3560,7 +3884,7 @@ class CineBoxApp:
         tk.Label(hf, text="📀 保存先：", font=(FONT,11), bg=WHITE, fg=TEXT2).pack(side=tk.LEFT)
         tk.Label(hf, text="●" if on else "○", font=(FONT,10), bg=WHITE,
                  fg=GREEN if on else RED).pack(side=tk.LEFT, padx=2)
-        tk.Label(hf, text=hdd, font=(FONT,12,"bold"), bg=WHITE,
+        tk.Label(hf, text=self._hdd_disp(hdd), font=(FONT,12,"bold"), bg=WHITE,
                  fg=TEXT if on else TEXT3).pack(side=tk.LEFT)
         if not on:
             tk.Label(hf, text="（未接続）", font=(FONT,10), bg=WHITE, fg=RED).pack(side=tk.LEFT, padx=4)
@@ -3597,6 +3921,14 @@ class CineBoxApp:
         if self._tab == "adult":
             self._btn(bf, "🎭  出演者を入力", px=12, py=6, fs=11, bg=BG, fg=TEXT, hov=SEPARATOR,
                       cmd=lambda: self._open_manual_cast_dialog(item, on_rematch)).pack(side=tk.LEFT)
+
+        # 登録だけを消す（HDDのファイルは消えない）
+        bf_del = tk.Frame(parent, bg=WHITE)
+        bf_del.pack(fill=tk.X, pady=(10,0))
+        self._btn(bf_del, "🗑  消去（登録だけ）", px=12, py=6, fs=11, bg="#FFD6D6", fg="#B00020", hov="#FFC2C2",
+                  cmd=lambda: self._hide_item(item)).pack(side=tk.LEFT)
+        tk.Label(bf_del, text="CineBoxの登録だけ消します。HDDのファイルは残ります。",
+                 font=(FONT,9), bg=WHITE, fg=TEXT3).pack(side=tk.LEFT, padx=(10,0))
 
         bf2 = tk.Frame(parent, bg=WHITE)
         bf2.pack(fill=tk.X, pady=(6,0))
@@ -3801,7 +4133,7 @@ class CineBoxApp:
         if not path:
             return
         try:
-            works, sources = iphone_export.build_works(self._data, self._is_domestic, self._meta_key)
+            works, sources = iphone_export.build_works(self._data, self._is_domestic, self._meta_key, hdd_label=self._hdd_disp)
             store_copy = json.loads(json.dumps(self._metadata_store))   # 書き出し中に変わらないよう複製
         except Exception:
             self._log_error("iPhone用の書き出しの準備に失敗しました\n" + traceback.format_exc())
